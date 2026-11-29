@@ -188,7 +188,8 @@ class MQTTReplicateInstaller(ExtensionInstaller):
             'files': [('bin/user',
                        ['bin/user/mqttreplicate.py',
                         'bin/user/run_mqttreplicate.py',
-                        'bin/user/mqttcommon.py'
+                        'bin/user/mqttcommon.py',
+                        'bin/user/weewx_common.py'
                         ]
                        )
                       ]
