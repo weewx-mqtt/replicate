@@ -21,7 +21,7 @@ jobs:
       lint-paths: './bin/user/mqttreplicate.py ./bin/user/mqttcommon.py ./bin/user/weewx_common.py'
       common-repos: |
         https://github.com/weewx-mqtt/mqttcommon v1
-        https://github.com/weewx-extensions/weewx-common v0.2.0
+        https://github.com/weewx-extensions/weewx-common v1.2.0
       function-test: false
       integration-test: false
       e2e-test: false
