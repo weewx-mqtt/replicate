@@ -9,6 +9,7 @@ import dataclasses
 import json
 import queue
 import random
+import sys
 import threading
 import time
 import traceback
@@ -986,79 +987,109 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                  False,
                                  properties=properties)
 
+def add_request_parser(parser):
+    ''' Add the requester parser. '''
+    description = '''
+'''
+    subparser = parser.add_parser('request',
+                                  description=description,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    subparser.add_argument("--conf",
+                           required=True,
+                           help="The WeeWX configuration file. Typically weewx.conf.")
+    subparser.add_argument('--timestamp',
+                           type=int,
+                           help='The timestamp to replicate from.')
+
+    return subparser
+
+
+def add_respond_parser(parser):
+    ''' Add the responder parser. '''
+    description = '''
+'''
+    subparser = parser.add_parser('respond',
+                                  description=description,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    subparser.add_argument("--conf",
+                           required=True,
+                           help="The WeeWX configuration file. Typically weewx.conf.")
+
+    return subparser
+
+
+def build_parser():
+    """ The command line parser. """
+    arg_parser = argparse.ArgumentParser()
+    arg_parser.add_argument('--version',
+                            action='version',
+                            version=f"mqttreplicate version is {VERSION}")
+
+    subparsers = arg_parser.add_subparsers(dest='command')
+    add_request_parser(subparsers)
+    add_respond_parser(subparsers)
+    return arg_parser
+
+
+def _read_config(options):
+    """ Read the WeeWX configuration and reduce the engine to its service list. """
+    _config_path, config_dict = weecfg.read_config(options.conf)
+    weewx.debug = 1
+    weeutil.logger.setup('weewx', config_dict)
+
+    del config_dict['Engine']
+    config_dict['Engine'] = {}
+    config_dict['Engine']['Services'] = {}
+    return config_dict
+
+
+def _run_request(config_dict):
+    """ Run the requester once through its loop packets. """
+    config_dict['MQTTReplicate']['Requester']['command_line'] = True
+    engine = weewx.engine.DummyEngine(config_dict)
+    mqtt_requester = MQTTRequester(config_dict, engine)
+    try:
+        for _packet in mqtt_requester.genLoopPackets():
+            pass
+    except (KeyboardInterrupt, Exception):  # pylint: disable=broad-exception-caught
+        mqtt_requester.closePort()
+    print('done')
+
+
+def _run_respond(config_dict):
+    """ Run the responder until interrupted. """
+    del config_dict['MQTTReplicate']['Responder']['enable']
+    engine = weewx.engine.DummyEngine(config_dict)
+    mqtt_responder = MQTTResponder(engine, config_dict)
+    try:
+        while True:
+            time.sleep(2)
+    except KeyboardInterrupt:
+        mqtt_responder.shutDown()
+
+
+def run(options):
+    """ Run the selected command, returning the exit code. """
+    if options.command not in ('request', 'respond'):
+        # No command still gets the usage text, without loading the configuration.
+        build_parser().print_help()
+        return 0
+
+    config_dict = _read_config(options)
+    if options.command == 'request':
+        _run_request(config_dict)
+    else:
+        _run_respond(config_dict)
+    print("done")
+    return 0
+
+
+def main(argv=None):
+    """ The command line entry point. """
+    return run(build_parser().parse_args(argv))
+
+
 if __name__ == '__main__':  # pragma: no cover
-    def add_request_parser(parser):
-        ''' Add the requester parser, '''
-        description = '''
-'''
-        subparser = parser.add_parser('request',
-                                      description=description,
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-
-        subparser.add_argument("--conf",
-                               required=True,
-                               help="The WeeWX configuration file. Typically weewx.conf.")
-        subparser.add_argument('--timestamp',
-                               type=int,
-                               help='The timestamp to replicate from.')
-
-        return subparser
-
-    def add_respond_parser(parser):
-        ''' Add the requester parser, '''
-        description = '''
-'''
-        subparser = parser.add_parser('respond',
-                                      description=description,
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-
-        subparser.add_argument("--conf",
-                               required=True,
-                               help="The WeeWX configuration file. Typically weewx.conf.")
-
-    def main():
-        """ Run it."""
-
-        arg_parser = argparse.ArgumentParser()
-        arg_parser.add_argument('--version',
-                                action='version',
-                                version=f"mqttreplicate version is {VERSION}")
-
-        subparsers = arg_parser.add_subparsers(dest='command')
-        add_request_parser(subparsers)
-        add_respond_parser(subparsers)
-        options = arg_parser.parse_args()
-
-        _config_path, config_dict = weecfg.read_config(options.conf)
-        weewx.debug = 1
-        weeutil.logger.setup('weewx', config_dict)
-
-        del config_dict['Engine']
-        config_dict['Engine'] = {}
-        config_dict['Engine']['Services'] = {}
-
-        if options.command == 'request':
-            config_dict['MQTTReplicate']['Requester']['command_line'] = True
-            engine = weewx.engine.DummyEngine(config_dict)
-            mqtt_requester = MQTTRequester(config_dict, engine)
-            try:
-                for _packet in mqtt_requester.genLoopPackets():
-                    pass
-            except (KeyboardInterrupt, Exception):  # pylint: disable=broad-exception-caught
-                mqtt_requester.closePort()
-            print('done')
-        elif options.command == 'respond':
-            del config_dict['MQTTReplicate']['Responder']['enable']
-            engine = weewx.engine.DummyEngine(config_dict)
-            mqtt_responder = MQTTResponder(engine, config_dict)
-            try:
-                while True:
-                    time.sleep(2)
-            except KeyboardInterrupt:
-                mqtt_responder.shutDown()
-        else:
-            arg_parser.print_help()
-
-        print("done")
-
-    main()
+    sys.exit(main())
