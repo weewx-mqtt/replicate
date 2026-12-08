@@ -6,7 +6,9 @@
 ''' Replicate WeeWX dstabases using MQTT request/response functionality.'''
 import argparse
 import dataclasses
+import datetime
 import json
+import os
 import queue
 import random
 import sys
@@ -26,7 +28,7 @@ import weewx
 import weewx.drivers
 import weewx.engine
 
-from weeutil.weeutil import to_bool, to_float, to_int
+from weeutil.weeutil import move_with_timestamp, to_bool, to_float, to_int
 
 from user import mqttcommon
 from user import weewx_common
@@ -1173,6 +1175,82 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
         self.config_spec = configobj.ConfigObj(CONFIG_SPEC_TEXT.splitlines())
 
 
+def _default_config():
+    """ A fresh example configuration, generated from the spec. """
+    config_spec = configobj.ConfigObj(CONFIG_SPEC_TEXT.splitlines())
+    config_spec.initial_comment = [
+        '#',
+        '# This is an example configuration for MQTTReplicate',
+        f'# It was created on {datetime.date.today()} at {datetime.datetime.now().strftime("%H:%M:%S")} with MQTTReplicate version {VERSION}',
+        '#',
+        '',
+        '# For additional information see, https://weewx-mqtt.github.io/replicate/common-options',
+    ]
+    return config_spec
+
+
+class Configurator(weewx_common.Configurator):
+    """ Configure MQTTReplicate. """
+
+    description = '''
+Run MQTTReplicate in configure mode.
+Configure mode provides utilities that make MQTTReplicate easier to configure.
+See https://weewx-mqtt.github.io/replicate/configurator-mode/ for more information.
+'''
+
+    @classmethod
+    def add_parsers(cls, parser, subcommand='configure'):  # pylint: disable=arguments-differ
+        command_parser = parser.add_parser(subcommand,
+                                           description=cls.description,
+                                           formatter_class=argparse.RawDescriptionHelpFormatter)
+        command_parser.add_argument('--create-example', help="Create an example MQTTReplicate configuration.")
+        cls.add_common_options(command_parser, conf_option='--conf', conf_required=False, enable_option=True)
+        return command_parser
+
+    def __init__(self, parser, options, **kwargs):
+        if self._needs_config(options) and not getattr(options, 'conf', None):
+            parser.error("'--conf' is required for this action.")
+        configuration = MQTTReplicateConfiguration()
+        kwargs['section'] = MQTTReplicateConfiguration.root_section
+        kwargs['config_spec'] = configuration.config_spec
+        kwargs['default_config'] = _default_config()
+        kwargs['validate_section'] = self._validate_section
+        super().__init__(parser, options, **kwargs)
+
+    @staticmethod
+    def _needs_config(options):
+        """ The actions that edit or validate the stanza need the input file. """
+        return not (getattr(options, 'create_example', None) or getattr(options, 'print_configspec', None))
+
+    def _validate_section(self, section, config, *, error_msgs, warn_msgs):
+        """ Validate the MQTTReplicate section structure. """
+        configuration = MQTTReplicateConfiguration()
+        configuration.validate(section,
+                               "",
+                               config,
+                               section_configspec=configuration.config_spec[MQTTReplicateConfiguration.root_section],
+                               section_deprecated_options=MQTTReplicateConfiguration.deprecated_options,
+                               error_msgs=error_msgs,
+                               warn_msgs=warn_msgs)
+
+    def _update_config(self) -> int:
+        """ Write --enable to [[Responder]] rather than the stanza, then write the file. """
+        self._update()
+
+        if self.enable is not None:
+            stanza = self.config_dict[self.section]
+            if 'Responder' not in stanza:
+                stanza['Responder'] = {}
+            stanza['Responder']['enable'] = self.enable
+
+        if os.path.exists(self.config_output_path) and not self.no_backup:
+            _ = move_with_timestamp(self.config_output_path)
+
+        self.config_dict.filename = self.config_output_path
+        self.config_dict.write()
+        return 0
+
+
 def add_request_parser(parser):
     ''' Add the requester parser. '''
     description = '''
@@ -1214,6 +1292,7 @@ def build_parser():
                             version=f"mqttreplicate version is {VERSION}")
 
     subparsers = arg_parser.add_subparsers(dest='command')
+    Configurator.add_parsers(subparsers)
     add_request_parser(subparsers)
     add_respond_parser(subparsers)
     return arg_parser
@@ -1256,8 +1335,12 @@ def _run_respond(config_dict):
         mqtt_responder.shutDown()
 
 
-def run(options):
+def run(options, out=None, err=None):
     """ Run the selected command, returning the exit code. """
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    if options.command == 'configure':
+        return Configurator(build_parser(), options).run(out=out, err=err)
     if options.command not in ('request', 'respond'):
         # No command still gets the usage text, without loading the configuration.
         build_parser().print_help()
