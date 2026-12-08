@@ -14,6 +14,7 @@ import threading
 import time
 import traceback
 
+import configobj
 import paho
 import paho.mqtt
 import paho.mqtt.client
@@ -986,6 +987,191 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                  qos,
                                  False,
                                  properties=properties)
+
+CONFIG_SPEC_TEXT = """ \
+[MQTTReplicate]
+    # The driver to use.
+    driver = user.mqttreplicate
+
+    # Configuration data for the requester (the WeeWX driver).
+    [[Requester]]
+        # The time between generating loop packets.
+        # Default is 2.5.
+        loop_interval = 2.5
+
+        # The WeeWX archive interval.
+        # Default is 300.
+        archive_interval = 300
+
+        # When performing catch up, the maximum number of times to see if the necessary data is available.
+        # Default is 2.
+        startup_max_tries = 2
+
+        # When performing catch up, the amount of time to wait for the necessary data.
+        # Default is 10.
+        startup_wait_before_retry = 10
+
+        # When generating archive records, the maximum number of times to see if the necessary data is available.
+        # Default is 2.
+        archive_max_tries = 2
+
+        # When generating archive records, the amount of time to wait for the necessary data.
+        # Default is 10.
+        archive_wait_before_retry = 10
+
+        # The MQTT QOS when subscribing to a topic.
+        # Default is 1.
+        subscribe_qos = 1
+
+        # The MQTT QOS when publishing to a topic.
+        # Default is 1.
+        publish_qos = 1
+
+        # The topic that the replication data is published to.
+        # Default is replicate/archive.
+        archive_topic = replicate/archive
+
+        # The prefix for the response topic.
+        # Default is replicate/response.
+        response_topic = replicate/response
+
+        # The prefix for the request topic.
+        # Default is replicate/request.
+        request_topic = replicate/request
+
+        # The MQTT server.
+        # Default is localhost.
+        host = localhost
+
+        # The port to connect to.
+        # Default is 1883.
+        port = 1883
+
+        # Maximum period in seconds allowed between communications with the broker.
+        # Default is 60.
+        keepalive = 60
+
+        # Controls the MQTT logging.
+        # Default is false.
+        log_mqtt = false
+
+        # The time in seconds to wait for a thread to shut down.
+        # Default is 20.
+        wait_for_thread_shutdown = 20
+
+        # Each replicating instance names a remote responder and the bindings to replicate.
+        [[[REPLACE_ME]]]
+            [[[[REPLACE_ME]]]]
+                # The binding type.
+                # Valid values: main, secondary
+                # Default is secondary.
+                type = secondary
+
+                # The local data binding that stores the replicated records.
+                secondary_data_binding = REPLACE_ME
+
+                # Whether to create the local database when it does not exist.
+                # Default is true.
+                initialize = true
+
+    # Configuration data for the responder (the WeeWX service).
+    [[Responder]]
+        # Whether the responder is enabled.
+        # Default is false.
+        enable = false
+
+        # When retrieving secondary data, the largest difference in time that is accepted.
+        # Default is 60.
+        delta = 60
+
+        # The number of catchup records in a batch.
+        # Default is 200.
+        batch_size = 200
+
+        # Seconds to sleep between catchup batches.
+        # Default is 0.1.
+        batch_sleep = 0.1
+
+        # Seconds to wait for in-flight publishes at shutdown.
+        # Default is 2.
+        wait_for_inflight = 2
+
+        # How often the published catchup record count is logged.
+        # Default is 1000.
+        log_msg_count = 1000
+
+        # The MQTT QOS when subscribing to a topic.
+        # Default is 1.
+        subscribe_qos = 1
+
+        # The MQTT QOS when publishing to a topic.
+        # Default is 1.
+        publish_qos = 1
+
+        # The topic that the replication data is published to.
+        # Default is replicate/archive.
+        archive_topic = replicate/archive
+
+        # The MQTT server.
+        # Default is localhost.
+        host = localhost
+
+        # The port to connect to.
+        # Default is 1883.
+        port = 1883
+
+        # Maximum period in seconds allowed between communications with the broker.
+        # Default is 60.
+        keepalive = 60
+
+        # Controls the MQTT logging.
+        # Default is false.
+        log_mqtt = false
+
+        # The final request topic, including the instance name.
+        # Default is replicate/request/{instance name}.
+        request_topic = replicate/request
+
+        # The time in seconds to wait for a thread to shut down.
+        # Default is 20.
+        wait_for_thread_shutdown = 20
+
+        # Each responder instance serves one set of bindings.
+        [[[REPLACE_ME]]]
+            [[[[REPLACE_ME]]]]
+                # The binding type.
+                # Valid values: main, secondary
+                # Default is secondary.
+                type = secondary
+
+                # The largest accepted difference in time for this binding.
+                # Default is the responder's delta.
+                delta = 60
+"""
+
+
+class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disable=too-few-public-methods
+    """ Manage the MQTTReplicate configuration. """
+
+    root_section = 'MQTTReplicate'
+    deprecated_options = {
+        'Requester': {
+            'enable': {
+                'deprecated_severity': 'WARN',
+                'deprecated_msg': "'enable' is not used by the requester; the driver is enabled by the station type.",
+            },
+        },
+        'Responder': {
+            'max_responder_threads': {
+                'deprecated_severity': 'WARN',
+                'deprecated_msg': "'max_responder_threads' is deprecated and will be removed.",
+            },
+        },
+    }
+
+    def __init__(self):
+        self.config_spec = configobj.ConfigObj(CONFIG_SPEC_TEXT.splitlines())
+
 
 def add_request_parser(parser):
     ''' Add the requester parser. '''
