@@ -8,6 +8,11 @@ nav_order: 1
 
 Configuration data for the requester (the WeeWX driver).
 
+### enable
+
+Not used. The requester is a WeeWX driver and is enabled by setting `station_type` in the
+`[Station]` section to `MQTTReplicate`, not by an option in this section.
+
 ### host
 
 The MQTT server.
@@ -87,6 +92,11 @@ The default value is 10.
 
 When generating archive records, the maximum number of times to see if the necessary data is available.
 The default value is 2.
+
+### archive_wait_before_retry
+
+When generating archive records, the amount of time to `wait` for the necessary data.
+The default value is 10.
 
 ### wait_for_thread_shutdown
 

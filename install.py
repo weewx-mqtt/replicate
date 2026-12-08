@@ -17,6 +17,7 @@ MQTTREPLICATE_CONFIG = """
     driver = user.mqttreplicate
 
     # Configuration data for the requester (the WeeWX driver).
+    # The requester has no 'enable' option; the driver is enabled by [Station] station_type.
     [[Requester]]
         # The time between between generating loop packets.
         # The default value is 2.5.
@@ -109,6 +110,23 @@ MQTTREPLICATE_CONFIG = """
         # Some extensions do not force the time to an archive interval, so the WeeWX default value of 'None' does not always work.
         # The default value is 60.
         delta = 60
+
+        # The number of catchup records published in a batch.
+        # After each batch the responder waits for the publishes to be acknowledged.
+        # The default value is 200.
+        batch_size = 200
+
+        # Seconds to sleep between catchup batches, to pace the broker and yield to other threads.
+        # The default value is 0.1.
+        batch_sleep = 0.1
+
+        # At shutdown, the seconds to wait for in-flight publishes to be acknowledged.
+        # The default value is 2.
+        wait_for_inflight = 2
+
+        # How often the published catchup record count is logged.
+        # The default value is 1000.
+        log_msg_count = 1000
 
         # The maximum number of responser threads to create.
         # The default value is 1.

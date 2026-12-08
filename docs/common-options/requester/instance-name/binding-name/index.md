@@ -12,7 +12,7 @@ A replicating instance consists of a primary (source) and secondary (target) dat
 
 ### initialize
 
-Controls if a new database is created when the database specified by the `secondary_binding` does not exists.
+Controls if a new database is created when the database specified by the `secondary_data_binding` does not exist.
 Default value is `true`.
 
 ### type
@@ -26,3 +26,4 @@ Default value is 'secondary'.
 
 This is the target/local database binding.
 It is the binding used by the requester to store the data.
+It must name a binding in the local `[DataBindings]` section.

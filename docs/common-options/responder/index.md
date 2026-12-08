@@ -8,7 +8,11 @@ nav_order: 2
 
 Configuration data for the responder (the WeeWX service).
 
-### enable = false
+### enable
+
+Controls whether the responder is enabled.
+Valid values are `true` or `false`.
+The default value is `true`; the install template sets it to `false`.
 
 ### host
 
@@ -62,9 +66,9 @@ When retrieving secondary data to be published, replicated the largest differenc
 Some extensions do not force the time to an archive interval, so the WeeWX default value of 'None' does not always work.
 The default value is 60.
 
-## log_msg_count
+### log_msg_count
 
-Controls how often the count published 'catchup' records are logged.
+Controls how often the count of published 'catchup' records is logged.
 The default value is 1000.
 
 ### batch_size
@@ -84,9 +88,9 @@ remaining publishes before the network loop is stopped. The default value is 2 s
 
 ### max_responder_threads
 
-The maximum number of responser threads to create.
+Deprecated; do not use.
+The maximum number of responder threads to create.
 The default value is 1.
-DEPRECATED - DO NOT USE
 
 ### wait_for_thread_shutdown
 

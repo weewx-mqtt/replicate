@@ -8,3 +8,13 @@ nav_order: 2
 This configures the MQTT connection and any necessary WeeWX options.
 
 ### driver = user.mqttreplicate
+
+The requester driver, loaded when `station_type` in `[Station]` is `MQTTReplicate`.
+
+### [[Requester]]
+
+The requester (driver) options. See [Requester](https://weewx-mqtt.github.io/replicate/common-options/requester/).
+
+### [[Responder]]
+
+The responder (service) options. See [Responder](https://weewx-mqtt.github.io/replicate/common-options/responder/).
