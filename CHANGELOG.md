@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   checks the structure and the requester/responder instance, `main` and `[DataBindings]`
   semantics, and the requester/responder binding pairing when the local responder is enabled and
   the requester is the station driver.
+- The shared `weewx_common` configuration validator and configurator are adopted; the extension
+  now requires `weewx_common` API 1.2.
+- The install template documents the responder batching options (`batch_size`, `batch_sleep`,
+  `wait_for_inflight`, `log_msg_count`) and notes that the requester is enabled by the station
+  type.
 - Catchup publishing is batched (`batch_size`, default 200, and `batch_sleep`), with in-flight
   publishes drained at each batch boundary and again at shutdown (`wait_for_inflight`).
   `throttle_count` and `throttle_sleep` are replaced.
