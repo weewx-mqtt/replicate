@@ -1156,6 +1156,7 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
     """ Manage the MQTTReplicate configuration. """
 
     root_section = 'MQTTReplicate'
+    binding_types = ('main', 'secondary')
     deprecated_options = {
         'Requester': {
             'enable': {
@@ -1173,6 +1174,104 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
 
     def __init__(self):
         self.config_spec = configobj.ConfigObj(CONFIG_SPEC_TEXT.splitlines())
+        self._error_msgs = []
+        self._data_bindings = None
+
+    def validate_semantics(self, config, *, config_dict=None, top_level=False, error_msgs):
+        """ Check the invariants that the key tree cannot express. """
+        self._error_msgs = error_msgs
+        # A --top-level fragment is validated on its own; it has no [DataBindings] to resolve
+        # against, and the full file it was cut from is unknown. None skips resolution.
+        self._data_bindings = None if top_level or config_dict is None else config_dict.get('DataBindings', {})
+
+        requester = config.get('Requester')
+        responder = config.get('Responder')
+
+        if isinstance(requester, configobj.Section):
+            self._validate_instances('Requester', requester)
+        else:
+            self._error_msgs.append("The [[Requester]] section is required.")
+
+        responder_enabled = isinstance(responder, configobj.Section) and to_bool(responder.get('enable', True))
+        if not isinstance(responder, configobj.Section):
+            self._error_msgs.append("The [[Responder]] section is required.")
+        elif responder_enabled:
+            self._validate_instances('Responder', responder, exact_instances=1)
+
+        if responder_enabled and isinstance(requester, configobj.Section) and self._data_bindings is not None:
+            self._validate_cross_side(requester, responder, config_dict)
+
+    def _validate_instances(self, side, section, exact_instances=None):
+        """ Validate a side's instances and bindings; exact_instances is None when unbounded. """
+        if exact_instances is not None and len(section.sections) != exact_instances:
+            self._error_msgs.append(f"The [[{side}]] section must have exactly one instance; found {len(section.sections)}.")
+        elif exact_instances is None and not section.sections:
+            self._error_msgs.append(f"The [[{side}]] section must have at least one instance.")
+
+        mains = 0
+        for instance_name in section.sections:
+            mains += self._validate_bindings(side, instance_name, section[instance_name])
+        # Do not pile a missing 'main' on top of a side that has no bindings yet.
+        if any(section[instance_name].sections for instance_name in section.sections):
+            self._check_main_count(side, mains)
+
+    def _validate_bindings(self, side, instance_name, instance):
+        """ Validate one instance's bindings; return the number of 'main' bindings. """
+        if not instance.sections:
+            self._error_msgs.append(f"The [[{side}]] instance '{instance_name}' must have at least one binding.")
+            return 0
+
+        return sum(self._validate_binding(side, instance_name, binding_name, instance[binding_name])
+                   for binding_name in instance.sections)
+
+    def _validate_binding(self, side, instance_name, binding_name, binding):
+        """ Validate one binding; return 1 when it is the 'main' binding. """
+        binding_type = binding.get('type', 'secondary')
+        if binding_type not in self.binding_types:
+            self._error_msgs.append(f"The [[{side}]] binding '{instance_name}/{binding_name}' has an invalid "
+                                    f"'type' '{binding_type}'; valid values are 'main' and 'secondary'.")
+
+        target = binding.get('secondary_data_binding') if side == 'Requester' else binding_name
+        if side == 'Requester' and not target:
+            self._error_msgs.append(f"A value is required for MQTTReplicate-{side}-{instance_name}-"
+                                    f"{binding_name}-secondary_data_binding.")
+        else:
+            self._check_data_binding(target)
+        return 1 if binding_type == 'main' else 0
+
+    def _check_main_count(self, side, mains):
+        if mains != 1:
+            self._error_msgs.append(f"The [[{side}]] section must have exactly one 'main' data binding; found {mains}.")
+
+    def _check_data_binding(self, binding_name):
+        """ Report a name that is not a local [DataBindings] binding, once. """
+        if self._data_bindings is None:
+            return
+        msg = f"The binding '{binding_name}' is not in [DataBindings]."
+        if binding_name not in self._data_bindings and msg not in self._error_msgs:
+            self._error_msgs.append(msg)
+
+    def _validate_cross_side(self, requester, responder, config_dict):
+        """ Check the shared instances, but only when the local requester is the station driver. """
+        if not self._requester_is_active(config_dict):
+            return
+
+        for instance_name in requester.sections:
+            if instance_name not in responder.sections:
+                continue
+            missing = [name for name in requester[instance_name].sections
+                       if name not in responder[instance_name].sections]
+            if missing:
+                self._error_msgs.append(f"The [[Requester]] instance '{instance_name}' has bindings the "
+                                        f"[[Responder]] instance does not: {', '.join(missing)}.")
+
+    @staticmethod
+    def _requester_is_active(config_dict):
+        """ Whether [Station] station_type resolves to the MQTTReplicate driver. """
+        station_type = config_dict.get('Station', {}).get('station_type')
+        if not station_type:
+            return False
+        return config_dict.get(station_type, {}).get('driver') == 'user.mqttreplicate'
 
 
 def _default_config():
@@ -1223,7 +1322,7 @@ See https://weewx-mqtt.github.io/replicate/configurator-mode/ for more informati
         return not (getattr(options, 'create_example', None) or getattr(options, 'print_configspec', None))
 
     def _validate_section(self, section, config, *, error_msgs, warn_msgs):
-        """ Validate the MQTTReplicate section structure. """
+        """ Validate the MQTTReplicate section structure and its semantics. """
         configuration = MQTTReplicateConfiguration()
         configuration.validate(section,
                                "",
@@ -1232,6 +1331,11 @@ See https://weewx-mqtt.github.io/replicate/configurator-mode/ for more informati
                                section_deprecated_options=MQTTReplicateConfiguration.deprecated_options,
                                error_msgs=error_msgs,
                                warn_msgs=warn_msgs)
+        configuration.validate_semantics(
+            config,
+            config_dict=self.config_dict,
+            top_level=bool(getattr(self.options, 'top_level', False)),
+            error_msgs=error_msgs)
 
     def _update_config(self) -> int:
         """ Write --enable to [[Responder]] rather than the stanza, then write the file. """

@@ -21,7 +21,25 @@ import helpers
 import user.mqttreplicate
 
 
-CLEAN_SECTION = '[MQTTReplicate]\n    driver = user.mqttreplicate\n'
+VALID_SECTION = '''\
+[MQTTReplicate]
+    driver = user.mqttreplicate
+    [[Requester]]
+        [[[weather]]]
+            [[[[wx_binding]]]]
+                type = main
+                secondary_data_binding = wx_binding
+    [[Responder]]
+        enable = false
+'''
+
+DATA_BINDINGS = '''
+[DataBindings]
+    [[wx_binding]]
+        database = wx
+'''
+
+CLEAN_SECTION = VALID_SECTION + DATA_BINDINGS
 
 
 def parse_args_expect_error(test_case, argv, expected_stderr):
@@ -121,14 +139,16 @@ class ValidationHelpers(unittest.TestCase):
             file_object.write(contents)
         return path
 
-    def _validate(self, contents):
-        options = self.parser.parse_args(
-            ['configure', '--conf', self._write('weewx.conf', contents), '--validate'])
+    def _validate_file(self, path):
+        options = self.parser.parse_args(['configure', '--conf', path, '--validate'])
         out = io.StringIO()
         err = io.StringIO()
 
         configurator = user.mqttreplicate.Configurator(self.parser, options)
         return configurator.run(out=out, err=err), out.getvalue(), err.getvalue()
+
+    def _validate(self, contents):
+        return self._validate_file(self._write('weewx.conf', contents))
 
 
 class TestValidate(ValidationHelpers):
@@ -166,7 +186,9 @@ class TestValidate(ValidationHelpers):
         self.assertIn('A value is required for MQTTReplicate-Requester-loop_interval.', out)
 
     def test_deprecated_option_is_a_warning(self):
-        return_code, out, err = self._validate('[MQTTReplicate]\n    [[Requester]]\n        enable = false\n')
+        contents = VALID_SECTION.replace('    [[Requester]]\n',
+                                         '    [[Requester]]\n        enable = false\n') + DATA_BINDINGS
+        return_code, out, err = self._validate(contents)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -183,13 +205,245 @@ class TestValidate(ValidationHelpers):
         self.assertIn("Section 'MQTTReplicate' not found", stderr.getvalue())
 
     def test_top_level_fragment(self):
-        options = self.parser.parse_args(
-            ['configure', '--conf', self._write('fragment.conf', '[fragment]\n    driver = user.mqttreplicate\n'),
-             '--top-level', '--validate'])
+        fragment = self._write('fragment.conf', VALID_SECTION.replace('[MQTTReplicate]', '[fragment]'))
+        options = self.parser.parse_args(['configure', '--conf', fragment, '--top-level', '--validate'])
 
         configurator = user.mqttreplicate.Configurator(self.parser, options)
 
         self.assertEqual(configurator.run(out=io.StringIO()), 0)
+
+
+class TestValidateSemantics(ValidationHelpers):
+    """ Drive validate_semantics through the configurator, as --validate does. """
+
+    def _config(self, requester=..., responder=..., station=None, data_bindings=None):
+        config = configobj.ConfigObj()
+        stanza = {'driver': 'user.mqttreplicate'}
+        if requester is not ...:
+            stanza['Requester'] = requester
+        if responder is not ...:
+            stanza['Responder'] = responder
+        config['MQTTReplicate'] = stanza
+        config['DataBindings'] = {'wx_binding': {'database': 'wx'}} if data_bindings is None else data_bindings
+        if station is not None:
+            config['Station'] = station
+
+        path = os.path.join(self.tmp_dir.name, 'semantics.conf')
+        config.filename = path
+        config.write()
+        return self._validate_file(path)
+
+    @staticmethod
+    def _main(secondary='wx_binding'):
+        return {'wx_binding': {'type': 'main', 'secondary_data_binding': secondary}}
+
+    @staticmethod
+    def _secondary(secondary='wx_binding'):
+        return {'wx_binding': {'secondary_data_binding': secondary}}
+
+    def test_a_valid_requester_and_disabled_responder(self):
+        return_code, out, err = self._config(requester={'weather': self._main()}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_the_requester_section_is_required(self):
+        return_code, out, _ = self._config(requester=..., responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Requester]] section is required.', out)
+
+    def test_the_requester_needs_an_instance(self):
+        return_code, out, _ = self._config(requester={}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Requester]] section must have at least one instance.', out)
+
+    def test_the_requester_instance_needs_a_binding(self):
+        return_code, out, _ = self._config(requester={'weather': {}}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] instance 'weather' must have at least one binding.", out)
+
+    def test_the_requester_binding_needs_a_secondary_data_binding(self):
+        return_code, out, _ = self._config(
+            requester={'weather': {'wx_binding': {'type': 'main'}}}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('A value is required for MQTTReplicate-Requester-weather-wx_binding-secondary_data_binding.', out)
+
+    def test_the_requester_needs_one_main_binding(self):
+        return_code, out, _ = self._config(requester={'weather': self._secondary()}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] section must have exactly one 'main' data binding; found 0.", out)
+
+    def test_the_requester_cannot_have_two_main_bindings(self):
+        requester = {'one': self._main(), 'two': self._main()}
+
+        return_code, out, _ = self._config(requester=requester, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] section must have exactly one 'main' data binding; found 2.", out)
+
+    def test_the_requester_rejects_an_unknown_binding_type(self):
+        requester = {'weather': {'wx_binding': {'type': 'primary', 'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester=requester, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] binding 'weather/wx_binding' has an invalid 'type' 'primary'", out)
+
+    def test_the_requester_secondary_data_binding_must_resolve(self):
+        return_code, out, _ = self._config(requester={'weather': self._main('nope')}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The binding 'nope' is not in [DataBindings].", out)
+
+    def test_a_missing_data_binding_is_reported_once(self):
+        requester = {'one': self._main('nope'), 'two': self._main('nope')}
+
+        return_code, out, _ = self._config(requester=requester, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertEqual(out.count("The binding 'nope' is not in [DataBindings]."), 1)
+
+    def test_the_responder_section_is_required(self):
+        return_code, out, _ = self._config(requester={'weather': self._main()}, responder=...)
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Responder]] section is required.', out)
+
+    def test_an_enabled_responder_needs_one_instance(self):
+        return_code, out, _ = self._config(requester={'weather': self._main()}, responder={'enable': 'true'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Responder]] section must have exactly one instance; found 0.', out)
+
+    def test_an_enabled_responder_cannot_have_two_instances(self):
+        responder = {'enable': 'true', 'one': {'wx_binding': {'type': 'main'}},
+                     'two': {'wx_binding': {'type': 'main'}}}
+
+        return_code, out, _ = self._config(requester={'weather': self._main()}, responder=responder)
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Responder]] section must have exactly one instance; found 2.', out)
+
+    def test_an_enabled_responder_instance_needs_a_binding(self):
+        return_code, out, _ = self._config(
+            requester={'weather': self._main()}, responder={'enable': 'true', 'weather': {}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Responder]] instance 'weather' must have at least one binding.", out)
+
+    def test_an_enabled_responder_needs_one_main_binding(self):
+        return_code, out, _ = self._config(
+            requester={'weather': self._main()},
+            responder={'enable': 'true', 'weather': {'wx_binding': {}}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Responder]] section must have exactly one 'main' data binding; found 0.", out)
+
+    def test_an_enabled_responder_binding_must_resolve(self):
+        responder = {'enable': 'true', 'weather': {'missing_binding': {'type': 'main'}}}
+
+        return_code, out, _ = self._config(requester={'weather': self._main()}, responder=responder)
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The binding 'missing_binding' is not in [DataBindings].", out)
+
+    def test_a_disabled_responder_has_no_instance_requirements(self):
+        return_code, out, err = self._config(requester={'weather': self._main()}, responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_an_absent_enable_counts_as_enabled(self):
+        return_code, out, _ = self._config(requester={'weather': self._main()}, responder={})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('The [[Responder]] section must have exactly one instance; found 0.', out)
+
+
+class TestValidateCrossSide(ValidationHelpers):
+    """ The conditional requester/responder parity check. """
+
+    ACTIVE_STATION = {'station_type': 'MQTTReplicate'}
+
+    def _config(self, requester, responder, station=None):
+        config = configobj.ConfigObj()
+        stanza = {'driver': 'user.mqttreplicate',
+                  'Requester': requester,
+                  'Responder': responder}
+        config['MQTTReplicate'] = stanza
+
+        bindings = set()
+        for instance in requester.values():
+            bindings.update(binding.get('secondary_data_binding') for binding in instance.values())
+        bindings.update(name for instance in responder.values() if isinstance(instance, dict) for name in instance)
+        config['DataBindings'] = {name: {'database': 'wx'} for name in bindings if name}
+        if station is not None:
+            config['Station'] = station
+
+        path = os.path.join(self.tmp_dir.name, 'cross.conf')
+        config.filename = path
+        config.write()
+        return self._validate_file(path)
+
+    @staticmethod
+    def _responder(*bindings):
+        return {'enable': 'true',
+                'weather': {name: {'type': 'main' if index == 0 else 'secondary'}
+                            for index, name in enumerate(bindings)}}
+
+    def test_a_requester_binding_missing_from_the_responder_is_an_error(self):
+        requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
+                                 'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester, self._responder('wx_binding'),
+                                           station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] instance 'weather' has bindings the [[Responder]] instance does not: mem_binding.", out)
+
+    def test_a_requester_subset_is_clean(self):
+        requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester, self._responder('wx_binding', 'mem_binding'),
+                                           station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_an_inactive_requester_is_not_checked(self):
+        requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
+                                 'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester, self._responder('wx_binding'))
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_no_shared_instance_is_not_checked(self):
+        requester = {'other': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
+                               'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester, self._responder('wx_binding'),
+                                           station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_a_disabled_responder_is_not_checked(self):
+        requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
+                                 'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
+
+        return_code, out, _ = self._config(requester, {'enable': 'false'}, station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
 
 
 class TestActions(unittest.TestCase):
@@ -245,7 +499,7 @@ class TestActions(unittest.TestCase):
         self.assertEqual(exported.sections, ['MQTTReplicate'])
 
     def test_enable_writes_the_responder_section(self):
-        conf_path = self._write('weewx.conf', CLEAN_SECTION + '\n    [[Responder]]\n        enable = false\n')
+        conf_path = self._write('weewx.conf', CLEAN_SECTION)
         options = self.parser.parse_args(
             ['configure', '--conf', conf_path, '--enable', 'true', '--no-backup'])
 
@@ -256,7 +510,8 @@ class TestActions(unittest.TestCase):
         self.assertNotIn('enable', written['MQTTReplicate'])
 
     def test_enable_creates_the_responder_section(self):
-        conf_path = self._write('weewx.conf', CLEAN_SECTION)
+        stanza = CLEAN_SECTION.replace('    [[Responder]]\n        enable = false\n', '')
+        conf_path = self._write('weewx.conf', stanza)
         options = self.parser.parse_args(
             ['configure', '--conf', conf_path, '--enable', 'false', '--no-backup'])
 
