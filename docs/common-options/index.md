@@ -7,6 +7,7 @@ nav_order: 2
 
 This configures the MQTT connection and any necessary WeeWX options.
 The requester and responder connect independently, so each can use its own broker credentials.
+Each side also configures TLS independently, in its own `[[[tls]]]` subsection.
 
 ### driver = user.mqttreplicate
 
