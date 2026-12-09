@@ -68,6 +68,16 @@ MQTTREPLICATE_CONFIG = """
         # The default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        password =
+
         # Controls the MQTT logging.
         # The default value is false.
         log_mqtt = false
@@ -161,6 +171,16 @@ MQTTREPLICATE_CONFIG = """
         # Maximum period in seconds allowed between communications with the broker.
         # The default is 60.
         keepalive = 60
+
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        password =
 
         # Controls the MQTT logging.
         # The default value is false.

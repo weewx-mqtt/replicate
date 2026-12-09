@@ -70,6 +70,11 @@ class TestInstallConfig(unittest.TestCase):
     def test_the_responder_does_not_ship_the_deprecated_option(self):
         self.assertNotIn('max_responder_threads', self.config['MQTTReplicate']['Responder'].scalars)
 
+    def test_both_sections_have_the_credentials_options(self):
+        for side in ('Requester', 'Responder'):
+            for option in ('username', 'password'):
+                self.assertIn(option, self.config['MQTTReplicate'][side].scalars)
+
     def test_the_request_topics_match(self):
         requester = self.config['MQTTReplicate']['Requester']
         responder = self.config['MQTTReplicate']['Responder']
