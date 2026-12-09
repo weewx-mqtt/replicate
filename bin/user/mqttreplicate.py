@@ -45,7 +45,7 @@ if getattr(weewx_common, 'WEEWX_COMMON_API', (0, 0)) < (1, 2):
     raise ImportError("user.weewx_common is too old. An older weewx-mqtt extension likely overwrote it during"
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
-VERSION = "1.3.0-rc01a"
+VERSION = "1.3.0-rc02a"
 DRIVER_NAME = 'MQTTRequester'
 DRIVER_VERSION = VERSION
 REQUEST_TOPIC = 'replicate/request'
@@ -297,12 +297,15 @@ def parse_responder_config(config_dict, logger):
         raise AttributeError("At least one instance is required.")
 
     instance_name = service_dict.sections[0]
+    # request_topic is a prefix on both sides; the instance name is what keeps
+    # instances on a shared broker apart.
+    request_topic = service_dict.get('request_topic', REQUEST_TOPIC)
 
     return MQTTResponderConfig(
         client_id=client_id,
         enabled=True,
         instance_name=instance_name,
-        request_topic=service_dict.get('request_topic', f'{REQUEST_TOPIC}/{instance_name}'),
+        request_topic=f'{request_topic}/{instance_name}',
         archive_topic=service_dict.get('archive_topic', ARCHIVE_TOPIC),
         delta=to_int(service_dict.get('delta', 60)),
         batch_size=to_int(service_dict.get('batch_size', 200)),
@@ -1155,8 +1158,9 @@ CONFIG_SPEC_TEXT = """ \
         # Default is false.
         log_mqtt = false
 
-        # The final request topic, including the instance name.
-        # Default is replicate/request/{instance name}.
+        # The prefix for the request topic.
+        # The final topic is {request_topic}/{instance name}.
+        # Default is replicate/request, so replicate/request/{instance name}.
         request_topic = replicate/request
 
         # The time in seconds to wait for a thread to shut down.
@@ -1289,6 +1293,13 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
             if missing:
                 self._error_msgs.append(f"The [[Requester]] instance '{instance_name}' has bindings the "
                                         f"[[Responder]] instance does not: {', '.join(missing)}.")
+
+        requester_topic = requester.get('request_topic', REQUEST_TOPIC)
+        responder_topic = responder.get('request_topic', REQUEST_TOPIC)
+        if requester_topic != responder_topic:
+            self._error_msgs.append(f"The [[Requester]] request_topic '{requester_topic}' and the "
+                                    f"[[Responder]] request_topic '{responder_topic}' differ; "
+                                    "both sides must use the same prefix.")
 
     @staticmethod
     def _requester_is_active(config_dict):

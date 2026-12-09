@@ -381,7 +381,8 @@ class TestValidateCrossSide(ValidationHelpers):
 
         bindings = set()
         for instance in requester.values():
-            bindings.update(binding.get('secondary_data_binding') for binding in instance.values())
+            if isinstance(instance, dict):
+                bindings.update(binding.get('secondary_data_binding') for binding in instance.values())
         bindings.update(name for instance in responder.values() if isinstance(instance, dict) for name in instance)
         config['DataBindings'] = {name: {'database': 'wx'} for name in bindings if name}
         if station is not None:
@@ -441,6 +442,40 @@ class TestValidateCrossSide(ValidationHelpers):
                                  'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
         return_code, out, _ = self._config(requester, {'enable': 'false'}, station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_different_request_topics_are_an_error(self):
+        requester = {'request_topic': 'replicate/request',
+                     'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
+        responder = self._responder('wx_binding')
+        responder['request_topic'] = 'replicate/request/weather'
+
+        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] request_topic 'replicate/request' and the "
+                      "[[Responder]] request_topic 'replicate/request/weather' differ; "
+                      "both sides must use the same prefix.", out)
+
+    def test_the_same_request_topics_are_clean(self):
+        requester = {'request_topic': 'my/request',
+                     'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
+        responder = self._responder('wx_binding')
+        responder['request_topic'] = 'my/request'
+
+        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_an_unset_request_topic_matches_the_default(self):
+        requester = {'request_topic': 'replicate/request',
+                     'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
+        responder = self._responder('wx_binding')
+
+        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')

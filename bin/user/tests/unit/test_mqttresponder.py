@@ -99,6 +99,18 @@ class TestMQTTResponder(unittest.TestCase):
 
             self.assertDictEqual(SUT.data_bindings, data_bindings)
 
+    def test_request_topic_appends_the_instance_name(self):
+        mock_engine = mock.Mock()
+
+        config, instance_name, _ = create_responder_service_config(
+            section_overrides={'request_topic': 'replicate/request'})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            # request_topic is a prefix on both sides; the responder appends its instance name.
+            self.assertEqual(SUT.config.request_topic, f'replicate/request/{instance_name}')
+
     def test_init_no_instance(self):
         mock_engine = mock.Mock()
         config, _, _ = create_responder_service_config(include_instance=False)

@@ -12,6 +12,7 @@ import unittest
 from io import StringIO
 
 import configobj
+import mock
 
 import helpers
 
@@ -68,6 +69,17 @@ class TestInstallConfig(unittest.TestCase):
 
     def test_the_responder_does_not_ship_the_deprecated_option(self):
         self.assertNotIn('max_responder_threads', self.config['MQTTReplicate']['Responder'].scalars)
+
+    def test_the_request_topics_match(self):
+        requester = self.config['MQTTReplicate']['Requester']
+        responder = self.config['MQTTReplicate']['Responder']
+        responder['enable'] = 'true'
+
+        parsed = user.mqttreplicate.parse_responder_config(self.config, mock.Mock())
+
+        # The template must not leave the requester and responder on different request topics.
+        self.assertEqual(parsed.request_topic,
+                         f"{requester['request_topic']}/{parsed.instance_name}")
 
     def test_files(self):
         files = self.install.MQTTReplicateInstaller()['files'][0][1]

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The responder now treats `request_topic` as a prefix and appends its instance name, matching the
+  requester. The install template sets `request_topic = replicate/request` in both sections, but the
+  requester published to `replicate/request/{instance name}` while the responder subscribed to
+  `replicate/request`, so catch-up requests were never answered. A responder config that set
+  `request_topic` to the full topic, including the instance name, must now use the prefix instead
+  (or remove the option).
+- `configure --validate` reports a `[[Requester]]`/`[[Responder]]` `request_topic` prefix mismatch
+  for a local, enabled pair instead of leaving it to fail silently at runtime.
 - The requester writes replicated secondary-binding records on the WeeWX driver thread instead of
   paho's network thread. SQLite connections are bound to the thread that opened them, so the
   callback now only queues the records. Fixes `ProgrammingError: SQLite objects created in a

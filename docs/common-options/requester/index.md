@@ -53,12 +53,12 @@ The default value is replicate/archive.
 ### request_topic
 
 The prefix for the request topic.
-Each replicating instance will have a unique request_topic
+Each replicating instance will have a unique request_topic.
 The default value is replicate/request.
-The final default value is 'replicate/request/{instance name}'
+The final topic is '{request_topic}/{instance name}', so 'replicate/request/{instance name}' by default.
 
 The request topic is the topic that the requester uses to request 'catchup'/'backfill' data.
-So, the responser subscribes to this topic
+So, the responder subscribes to this topic.
 
 ### response_topic
 

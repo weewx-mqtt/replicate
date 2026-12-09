@@ -80,7 +80,7 @@ The validation checks:
 - the cross-side pairing, but only when the responder is enabled and the requester is the active
   station driver (`[Station] station_type` resolves to a section whose `driver` is
   `user.mqttreplicate`): for each instance name the two sides share, the requester's binding names
-  must all exist on the responder.
+  must all exist on the responder, and the two sides' `request_topic` prefixes must match.
 
 The cross-side check is deliberately conditional. A single `weewx.conf` can describe a requester
 that pulls from a responder on another machine, where the local `[[Responder]]` section is either
