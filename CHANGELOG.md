@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The requester and responder can authenticate to the broker with `username` and `password`. Set
+  both or neither; a blank or missing pair connects anonymously. The two sides connect
+  independently and can use different credentials. `configure --validate` reports a section that
+  sets only one of the two options.
 - The responder now treats `request_topic` as a prefix and appends its instance name, matching the
   requester. The install template sets `request_topic = replicate/request` in both sections, but the
   requester published to `replicate/request/{instance name}` while the responder subscribed to
