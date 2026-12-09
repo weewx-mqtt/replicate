@@ -135,6 +135,22 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
         self.assertEqual(error_msgs, [])
         self.assertEqual(warn_msgs, [])
 
+    def test_the_tls_subsections_are_valid(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {'tls': {'enable': 'false', 'tls_version': 'tlsv12'}},
+            'Responder': {'tls': {'enable': 'false'}},
+        }))
+
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
+    def test_an_unknown_tls_option(self):
+        error_msgs, _ = self._validate(configobj.ConfigObj({
+            'Requester': {'tls': {'bogus': '1'}},
+        }))
+
+        self.assertEqual(error_msgs, ['Unknown option, MQTTReplicate-Requester-tls-bogus.'])
+
     def test_the_requester_enable_option_is_deprecated(self):
         error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
             'Requester': {'enable': 'false'},

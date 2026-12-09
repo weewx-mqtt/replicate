@@ -1137,6 +1137,37 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 20.
         wait_for_thread_shutdown = 20
 
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Whether TLS is enabled.
+            # The default is true when this section is present; the install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # Default is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # Default is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection; None uses the defaults.
+            # Default is None.
+            ciphers = None
+
+            # The private key.
+            # Default is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # Default is tlsv12.
+            tls_version = tlsv12
+
         # Each replicating instance names a remote responder and the bindings to replicate.
         [[[REPLACE_ME]]]
             [[[[REPLACE_ME]]]]
@@ -1225,6 +1256,37 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 20.
         wait_for_thread_shutdown = 20
 
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Whether TLS is enabled.
+            # The default is true when this section is present; the install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # Default is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # Default is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection; None uses the defaults.
+            # Default is None.
+            ciphers = None
+
+            # The private key.
+            # Default is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # Default is tlsv12.
+            tls_version = tlsv12
+
         # Each responder instance serves one set of bindings.
         [[[REPLACE_ME]]]
             [[[[REPLACE_ME]]]]
@@ -1303,16 +1365,17 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """
-        if exact_instances is not None and len(section.sections) != exact_instances:
-            self._error_msgs.append(f"The [[{side}]] section must have exactly one instance; found {len(section.sections)}.")
-        elif exact_instances is None and not section.sections:
+        instance_names = _instance_names(section)
+        if exact_instances is not None and len(instance_names) != exact_instances:
+            self._error_msgs.append(f"The [[{side}]] section must have exactly one instance; found {len(instance_names)}.")
+        elif exact_instances is None and not instance_names:
             self._error_msgs.append(f"The [[{side}]] section must have at least one instance.")
 
         mains = 0
-        for instance_name in section.sections:
+        for instance_name in instance_names:
             mains += self._validate_bindings(side, instance_name, section[instance_name])
         # Do not pile a missing 'main' on top of a side that has no bindings yet.
-        if any(section[instance_name].sections for instance_name in section.sections):
+        if any(section[instance_name].sections for instance_name in instance_names):
             self._check_main_count(side, mains)
 
     def _validate_bindings(self, side, instance_name, instance):
@@ -1356,8 +1419,9 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
         if not self._requester_is_active(config_dict):
             return
 
-        for instance_name in requester.sections:
-            if instance_name not in responder.sections:
+        responder_names = _instance_names(responder)
+        for instance_name in _instance_names(requester):
+            if instance_name not in responder_names:
                 continue
             missing = [name for name in requester[instance_name].sections
                        if name not in responder[instance_name].sections]

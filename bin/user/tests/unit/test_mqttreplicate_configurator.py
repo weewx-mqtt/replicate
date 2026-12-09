@@ -248,6 +248,25 @@ class TestValidateSemantics(ValidationHelpers):
         self.assertEqual(out, '')
         self.assertEqual(err, '')
 
+    def test_the_requester_tls_subsection_is_not_an_instance(self):
+        return_code, out, err = self._config(
+            requester={'tls': {'enable': 'false'}, 'weather': self._main()},
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_the_responder_tls_subsection_is_not_an_instance(self):
+        responder = {'enable': 'true', 'tls': {'enable': 'false'},
+                     'weather': {'wx_binding': {'type': 'main'}}}
+
+        return_code, out, err = self._config(requester={'weather': self._main()}, responder=responder)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
     def test_the_requester_section_is_required(self):
         return_code, out, _ = self._config(requester=..., responder={'enable': 'false'})
 
@@ -428,8 +447,10 @@ class TestValidateCrossSide(ValidationHelpers):
         bindings = set()
         for instance in requester.values():
             if isinstance(instance, dict):
-                bindings.update(binding.get('secondary_data_binding') for binding in instance.values())
-        bindings.update(name for instance in responder.values() if isinstance(instance, dict) for name in instance)
+                bindings.update(binding.get('secondary_data_binding') for binding in instance.values()
+                                if isinstance(binding, dict))
+        bindings.update(name for instance in responder.values() if isinstance(instance, dict)
+                        for name, binding in instance.items() if isinstance(binding, dict))
         config['DataBindings'] = {name: {'database': 'wx'} for name in bindings if name}
         if station is not None:
             config['Station'] = station
@@ -488,6 +509,17 @@ class TestValidateCrossSide(ValidationHelpers):
                                  'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
         return_code, out, _ = self._cross_side_config(requester, {'enable': 'false'}, station=self.ACTIVE_STATION)
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+
+    def test_the_tls_sections_are_not_cross_checked(self):
+        requester = {'tls': {'enable': 'false'},
+                     'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
+        responder = self._responder('wx_binding')
+        responder['tls'] = {'enable': 'true'}
+
+        return_code, out, _ = self._cross_side_config(requester, responder, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
