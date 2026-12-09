@@ -270,6 +270,8 @@ class MQTTResponderConfig:
     host: str = None
     port: int = None
     keepalive: int = None
+    username: str = None
+    password: str = None
     subscribe_qos: int = None
     publish_qos: int = None
     max_responder_threads: int = None
@@ -319,6 +321,8 @@ def parse_responder_config(config_dict, logger):
         host=service_dict.get('host', 'localhost'),
         port=to_int(service_dict.get('port', 1883)),
         keepalive=to_int(service_dict.get('keepalive', 60)),
+        username=service_dict.get('username') or None,
+        password=service_dict.get('password') or None,
         subscribe_qos=to_int(service_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(service_dict.get('publish_qos', 1)),
         max_responder_threads=to_int(service_dict.get('max_responder_threads', 1)),
@@ -370,6 +374,7 @@ class MQTTResponder(weewx.engine.StdService):
         self.bind(weewx.NEW_ARCHIVE_RECORD, self.new_archive_record)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log

@@ -67,6 +67,10 @@ class TestMQTTResponder(unittest.TestCase):
             }
 
             mocks.mqtt_client.assert_called_once_with(mocks.logger(), client_id, None)
+            # The responder connects without authentication unless configured.
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
             # The thread_error event must be shared with the threads,
             # so a thread failure is seen by the service.
             self.assertEqual(SUT.thread_error, mocks.threading.Event())
@@ -98,6 +102,29 @@ class TestMQTTResponder(unittest.TestCase):
             self.assertEqual(SUT.config.request_topic, f'replicate/request/{instance_name}')
 
             self.assertDictEqual(SUT.data_bindings, data_bindings)
+
+    def test_init_with_credentials(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.username, 'mqtt-user')
+            self.assertEqual(SUT.config.password, 'mqtt-secret')
+            SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+
+    def test_blank_credentials_are_unset(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'username': '', 'password': ''})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
 
     def test_request_topic_appends_the_instance_name(self):
         mock_engine = mock.Mock()
