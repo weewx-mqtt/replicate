@@ -1249,20 +1249,33 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
 
         requester = config.get('Requester')
         responder = config.get('Responder')
+        requester_present = isinstance(requester, configobj.Section)
+        responder_present = isinstance(responder, configobj.Section)
+        responder_enabled = responder_present and to_bool(responder.get('enable', True))
 
-        if isinstance(requester, configobj.Section):
+        if requester_present:
             self._validate_instances('Requester', requester)
+            self._validate_credentials('Requester', requester)
         else:
             self._error_msgs.append("The [[Requester]] section is required.")
 
-        responder_enabled = isinstance(responder, configobj.Section) and to_bool(responder.get('enable', True))
-        if not isinstance(responder, configobj.Section):
+        if responder_present:
+            self._validate_credentials('Responder', responder)
+        else:
             self._error_msgs.append("The [[Responder]] section is required.")
-        elif responder_enabled:
+
+        if responder_enabled:
             self._validate_instances('Responder', responder, exact_instances=1)
 
-        if responder_enabled and isinstance(requester, configobj.Section) and self._data_bindings is not None:
+        if responder_enabled and requester_present and self._data_bindings is not None:
             self._validate_cross_side(requester, responder, config_dict)
+
+    def _validate_credentials(self, side, section):
+        """ Report a lone username or password; the client applies them as a pair. """
+        username = section.get('username') or None
+        password = section.get('password') or None
+        if (username is None) != (password is None):
+            self._error_msgs.append(f"The [[{side}]] section must set both 'username' and 'password', or neither.")
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """

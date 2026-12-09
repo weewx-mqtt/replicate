@@ -150,6 +150,31 @@ class ValidationHelpers(unittest.TestCase):
     def _validate(self, contents):
         return self._validate_file(self._write('weewx.conf', contents))
 
+    def _config(self, requester=..., responder=..., station=None, data_bindings=None):
+        config = configobj.ConfigObj()
+        stanza = {'driver': 'user.mqttreplicate'}
+        if requester is not ...:
+            stanza['Requester'] = requester
+        if responder is not ...:
+            stanza['Responder'] = responder
+        config['MQTTReplicate'] = stanza
+        config['DataBindings'] = {'wx_binding': {'database': 'wx'}} if data_bindings is None else data_bindings
+        if station is not None:
+            config['Station'] = station
+
+        path = os.path.join(self.tmp_dir.name, 'semantics.conf')
+        config.filename = path
+        config.write()
+        return self._validate_file(path)
+
+    @staticmethod
+    def _main(secondary='wx_binding'):
+        return {'wx_binding': {'type': 'main', 'secondary_data_binding': secondary}}
+
+    @staticmethod
+    def _secondary(secondary='wx_binding'):
+        return {'wx_binding': {'secondary_data_binding': secondary}}
+
 
 class TestValidate(ValidationHelpers):
     def test_clean_section(self):
@@ -215,31 +240,6 @@ class TestValidate(ValidationHelpers):
 
 class TestValidateSemantics(ValidationHelpers):
     """ Drive validate_semantics through the configurator, as --validate does. """
-
-    def _config(self, requester=..., responder=..., station=None, data_bindings=None):
-        config = configobj.ConfigObj()
-        stanza = {'driver': 'user.mqttreplicate'}
-        if requester is not ...:
-            stanza['Requester'] = requester
-        if responder is not ...:
-            stanza['Responder'] = responder
-        config['MQTTReplicate'] = stanza
-        config['DataBindings'] = {'wx_binding': {'database': 'wx'}} if data_bindings is None else data_bindings
-        if station is not None:
-            config['Station'] = station
-
-        path = os.path.join(self.tmp_dir.name, 'semantics.conf')
-        config.filename = path
-        config.write()
-        return self._validate_file(path)
-
-    @staticmethod
-    def _main(secondary='wx_binding'):
-        return {'wx_binding': {'type': 'main', 'secondary_data_binding': secondary}}
-
-    @staticmethod
-    def _secondary(secondary='wx_binding'):
-        return {'wx_binding': {'secondary_data_binding': secondary}}
 
     def test_a_valid_requester_and_disabled_responder(self):
         return_code, out, err = self._config(requester={'weather': self._main()}, responder={'enable': 'false'})
@@ -367,12 +367,58 @@ class TestValidateSemantics(ValidationHelpers):
         self.assertIn('The [[Responder]] section must have exactly one instance; found 0.', out)
 
 
+class TestValidateCredentials(ValidationHelpers):
+    """ The username/password pairing check. """
+
+    def test_a_lone_requester_username_is_an_error(self):
+        return_code, out, _ = self._config(
+            requester={'username': 'user', 'weather': self._main()},
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] section must set both 'username' and 'password', or neither.", out)
+
+    def test_a_lone_requester_password_is_an_error(self):
+        return_code, out, _ = self._config(
+            requester={'password': 'secret', 'weather': self._main()},
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Requester]] section must set both 'username' and 'password', or neither.", out)
+
+    def test_requester_credentials_form_a_valid_pair(self):
+        return_code, out, err = self._config(
+            requester={'username': 'user', 'password': 'secret', 'weather': self._main()},
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_blank_requester_credentials_are_valid(self):
+        return_code, out, err = self._config(
+            requester={'username': '', 'password': '', 'weather': self._main()},
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_a_lone_responder_username_is_an_error(self):
+        return_code, out, _ = self._config(
+            requester={'weather': self._main()},
+            responder={'enable': 'true', 'username': 'user', 'weather': {'wx_binding': {'type': 'main'}}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The [[Responder]] section must set both 'username' and 'password', or neither.", out)
+
+
 class TestValidateCrossSide(ValidationHelpers):
     """ The conditional requester/responder parity check. """
 
     ACTIVE_STATION = {'station_type': 'MQTTReplicate'}
 
-    def _config(self, requester, responder, station=None):
+    def _cross_side_config(self, requester, responder, station=None):
         config = configobj.ConfigObj()
         stanza = {'driver': 'user.mqttreplicate',
                   'Requester': requester,
@@ -403,8 +449,8 @@ class TestValidateCrossSide(ValidationHelpers):
         requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
                                  'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
-        return_code, out, _ = self._config(requester, self._responder('wx_binding'),
-                                           station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, self._responder('wx_binding'),
+                                                      station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 1)
         self.assertIn("The [[Requester]] instance 'weather' has bindings the [[Responder]] instance does not: mem_binding.", out)
@@ -412,8 +458,8 @@ class TestValidateCrossSide(ValidationHelpers):
     def test_a_requester_subset_is_clean(self):
         requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
 
-        return_code, out, _ = self._config(requester, self._responder('wx_binding', 'mem_binding'),
-                                           station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, self._responder('wx_binding', 'mem_binding'),
+                                                      station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -422,7 +468,7 @@ class TestValidateCrossSide(ValidationHelpers):
         requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
                                  'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
-        return_code, out, _ = self._config(requester, self._responder('wx_binding'))
+        return_code, out, _ = self._cross_side_config(requester, self._responder('wx_binding'))
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -431,8 +477,8 @@ class TestValidateCrossSide(ValidationHelpers):
         requester = {'other': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
                                'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
-        return_code, out, _ = self._config(requester, self._responder('wx_binding'),
-                                           station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, self._responder('wx_binding'),
+                                                      station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -441,7 +487,7 @@ class TestValidateCrossSide(ValidationHelpers):
         requester = {'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'},
                                  'mem_binding': {'secondary_data_binding': 'wx_binding'}}}
 
-        return_code, out, _ = self._config(requester, {'enable': 'false'}, station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, {'enable': 'false'}, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -452,7 +498,7 @@ class TestValidateCrossSide(ValidationHelpers):
         responder = self._responder('wx_binding')
         responder['request_topic'] = 'replicate/request/weather'
 
-        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, responder, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 1)
         self.assertIn("The [[Requester]] request_topic 'replicate/request' and the "
@@ -465,7 +511,7 @@ class TestValidateCrossSide(ValidationHelpers):
         responder = self._responder('wx_binding')
         responder['request_topic'] = 'my/request'
 
-        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, responder, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
@@ -475,7 +521,7 @@ class TestValidateCrossSide(ValidationHelpers):
                      'weather': {'wx_binding': {'type': 'main', 'secondary_data_binding': 'wx_binding'}}}
         responder = self._responder('wx_binding')
 
-        return_code, out, _ = self._config(requester, responder, station=self.ACTIVE_STATION)
+        return_code, out, _ = self._cross_side_config(requester, responder, station=self.ACTIVE_STATION)
 
         self.assertEqual(return_code, 0)
         self.assertEqual(out, '')
