@@ -6,16 +6,28 @@
 
 ''' Run mqttreplicate 'standalone'.'''
 import argparse
+import ast
 import sys
 import time
 
 from pathlib import Path
 
-if __name__ == '__main__':
-    # Duplicated from mqttreplicate.py and install.py: the standalone program must
-    # answer --version before the configured runtime paths have been resolved.
-    VERSION = "1.3.0-rc02a"
 
+def module_version():
+    """ Return mqttreplicate.py's VERSION without importing it.
+
+    Importing mqttreplicate needs the WeeWX and paho paths that process_locations()
+    has not resolved yet, and --version has to answer before that.
+    """
+    source = (Path(__file__).resolve().parent / 'mqttreplicate.py').read_text(encoding='utf-8')
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'VERSION'
+                                                for target in node.targets):
+            return ast.literal_eval(node.value)
+    raise RuntimeError('mqttreplicate.py has no VERSION')
+
+
+if __name__ == '__main__':
     typical_install_locations = {
         'pip': {
             'weewx_root': '~/weewx-data/',
@@ -183,7 +195,7 @@ if __name__ == '__main__':
         """ Run it."""
 
         arg_parser = argparse.ArgumentParser()
-        arg_parser.add_argument('--version', action='version', version=f'%(prog)s {VERSION}')
+        arg_parser.add_argument('--version', action='version', version=f'%(prog)s {module_version()}')
 
         subparsers = arg_parser.add_subparsers(dest='command')
         _ = requester_options(subparsers)

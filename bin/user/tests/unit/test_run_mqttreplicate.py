@@ -13,12 +13,18 @@ from pathlib import Path
 
 import helpers
 
+import user.mqttreplicate
+
 SCRIPT = Path(__file__).resolve().parents[4] / 'bin' / 'user' / 'run_mqttreplicate.py'
 
 class TestRunMQTTReplicate(unittest.TestCase):
     def run_standalone(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *args],
                               check=True, capture_output=True, text=True, timeout=30)
+
+    def test_version(self):
+        result = self.run_standalone('--version')
+        self.assertIn(user.mqttreplicate.VERSION, result.stdout)
 
     def test_requester_help(self):
         result = self.run_standalone('requester', '--help')
