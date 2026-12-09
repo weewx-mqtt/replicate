@@ -58,6 +58,13 @@ CONNECT_TIMEOUT = 30
 # Kept as a module alias so callers and tests keep their existing patch point.
 log_direct = mqttcommon.log_direct
 
+# The subsection name reserved for the connection options, not a replicating instance.
+TLS_SECTION = 'tls'
+
+def _instance_names(section):
+    ''' The replicating instance subsections; 'tls' is reserved for the connection options. '''
+    return [name for name in section.sections if name != TLS_SECTION]
+
 class ThreadError(Exception):
     ''' Exception raised when a critical error occurs in a child thread. '''
 
@@ -734,6 +741,7 @@ class MQTTRequesterConfig:
     keepalive: int = None
     username: str = None
     password: str = None
+    tls: dict = None
     log_mqtt: bool = None
     wait_for_thread_shutdown: int = None
 
@@ -770,6 +778,7 @@ def parse_requester_config(config_dict, logger):
         keepalive=to_int(stn_dict.get('keepalive', 60)),
         username=stn_dict.get('username') or None,
         password=stn_dict.get('password') or None,
+        tls=stn_dict.get(TLS_SECTION),
         log_mqtt=to_bool(stn_dict.get('log_mqtt', False)),
         wait_for_thread_shutdown=wait_for_thread_shutdown,
     )
@@ -796,6 +805,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
         self.mqtt_client.set_credentials(self.config.username, self.config.password)
+        self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log
@@ -826,7 +836,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     def _build_data_bindings(self, config_dict):
         ''' Build the data bindings and validate the 'main' binding. '''
         stn_dict = config_dict['MQTTReplicate']['Requester']
-        for instance_name in stn_dict.sections:
+        for instance_name in _instance_names(stn_dict):
             for primary_name, binding in stn_dict[instance_name].items():
                 self._add_data_binding(config_dict, instance_name, primary_name, binding)
 

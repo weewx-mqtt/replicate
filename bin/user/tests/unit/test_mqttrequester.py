@@ -84,6 +84,8 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
             SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
+            self.assertIsNone(SUT.config.tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(None)
             # paho's network loop owns the connection and the reconnect.
             SUT.mqtt_client.connect_async.assert_called_once_with('localhost', 1883, 60)
             SUT.mqtt_client.loop_start.assert_called_once_with()
@@ -130,6 +132,22 @@ class TestMQTTRequester(unittest.TestCase):
 
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
+
+    def test_init_with_tls(self):
+        mock_engine = mock.Mock()
+        tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
+        config, instance_name, primary_name = create_requester_config(
+            requester_overrides={'tls': tls})
+
+        with patched_requester() as mocks:
+            mocks.manager.open_manager.return_value = mock.Mock()
+
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertDictEqual(dict(SUT.config.tls), tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(SUT.config.tls)
+            # 'tls' is reserved, so it is not treated as a replicating instance.
+            self.assertEqual(list(SUT.data_bindings), [f'{instance_name}/{primary_name}'])
 
     def test_init_log_mqtt_string(self):
         mock_engine = mock.Mock()
