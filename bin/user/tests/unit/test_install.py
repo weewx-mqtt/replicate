@@ -81,6 +81,9 @@ class TestInstallConfig(unittest.TestCase):
         self.assertEqual(parsed.request_topic,
                          f"{requester['request_topic']}/{parsed.instance_name}")
 
+    def test_the_version_matches_the_module(self):
+        self.assertEqual(self.install.VERSION, user.mqttreplicate.VERSION)
+
     def test_files(self):
         files = self.install.MQTTReplicateInstaller()['files'][0][1]
 
