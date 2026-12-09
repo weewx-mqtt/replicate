@@ -219,6 +219,10 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
 
     # The wrappers of the  client methods are next
 
+    def set_credentials(self, username, password):
+        ''' Set the credentials used to authenticate with the broker. '''
+        mqttcommon.apply_credentials(self.client, username, password)
+
     def connect(self, host, port, keepalive):
         ''' Connect to the MQTT server. '''
         mqttcommon.connect(self.client, mqttcommon.API_V2_MQTT5, host=host, port=port, keepalive=keepalive)

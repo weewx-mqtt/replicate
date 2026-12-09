@@ -64,6 +64,14 @@ class TestMQTTClient(unittest.TestCase):
             None, f"Disconnected with result code 7, {user.mqttreplicate.paho.mqtt.client.error_string(7)}")
         mock_logger.info.assert_not_called()
 
+    def test_credentials_are_applied_to_the_client(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
+            SUT.set_credentials('username', 'password')
+
+            mock_apply_credentials.assert_called_once_with(SUT.client, 'username', 'password')
+
     def test_the_network_loop_owns_the_connection(self):
         SUT, _, mock_create_client = self._make_client()
 
