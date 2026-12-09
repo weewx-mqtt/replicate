@@ -14,6 +14,7 @@ import mock
 from collections import namedtuple
 import queue
 import random
+import threading
 
 import paho.mqtt.client as paho_mqtt
 
@@ -112,17 +113,22 @@ class TestMQTTRequester(unittest.TestCase):
 
     def test_close_port(self):
         mock_engine = mock.Mock()
-        config, _, _ = create_requester_config(requester_overrides={'wait_for_thread_shutdown': 3})
+        config, instance_name, primary_name = create_requester_config(
+            requester_overrides={'wait_for_thread_shutdown': 3})
 
         with patched_requester(log_direct=True) as mocks:
             mock_db_manager = mock.Mock()
             mocks.manager.open_manager.return_value = mock_db_manager
 
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            record = {'dateTime': random.randint(1, 9999)}
+            SUT.secondary_queue.put((f'{instance_name}/{primary_name}', record))
             SUT.closePort()
 
             SUT.mqtt_client.disconnect.assert_called_once_with()
             SUT.mqtt_client.loop_stop.assert_called_once_with()
+            # Records that arrived before the loop stopped are written, then the manager closes.
+            mock_db_manager.addRecord.assert_called_once_with(record)
             mock_db_manager.close.assert_called_once_with()
             mocks.logger.return_value.info.assert_any_call(None, "Shutting down.")
             mocks.logger.return_value.info.assert_any_call(None, "Shutting down the loop.")
@@ -255,7 +261,87 @@ class TestMQTTRequester(unittest.TestCase):
 
             SUT._on_message(None, create_message(instance_name, data))
 
-            mock_db_manager.addRecord.assert_called_once_with(data)
+            # The callback thread only queues; the driver thread writes.
+            self.assertEqual(SUT.secondary_queue.get_nowait(), (instance_name, data))
+            mock_db_manager.addRecord.assert_not_called()
+
+    def test_on_message_writes_secondary_records_on_the_driver_thread(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        mock_db_manager = mock.Mock()
+        data = {'dateTime': random.randint(1, 9999)}
+        written_on = []
+        mock_db_manager.addRecord.side_effect = lambda _record: written_on.append(threading.get_ident())
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
+
+            # paho delivers _on_message on its own network thread.
+            callback = threading.Thread(target=SUT._on_message,
+                                        args=(None, create_message(instance_name, data)))
+            callback.start()
+            callback.join()
+
+            # The manager was opened on this thread; SQLite refuses to use it from another one.
+            self.assertEqual(written_on, [])
+
+            SUT._write_secondary_records()
+
+            self.assertEqual(written_on, [threading.get_ident()])
+
+    def test_write_secondary_records(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        mock_db_manager = mock.Mock()
+        records = [{'dateTime': index} for index in range(3)]
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
+            for record in records:
+                SUT.secondary_queue.put((instance_name, record))
+
+            SUT._write_secondary_records()
+
+            self.assertEqual([call[0][0] for call in mock_db_manager.addRecord.call_args_list], records)
+            self.assertTrue(SUT.secondary_queue.empty())
+
+    def test_write_secondary_records_logs_and_continues(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        mock_db_manager = mock.Mock()
+        mock_db_manager.addRecord.side_effect = [Exception('bad record'), None]
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
+            for _ in range(2):
+                SUT.secondary_queue.put((instance_name, {'dateTime': random.randint(1, 9999)}))
+
+            SUT._write_secondary_records()
+
+            self.assertEqual(mock_db_manager.addRecord.call_count, 2)
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('Response failed with' in message for message in messages))
+
+    def test_gen_replica_record_writes_the_secondary_records_first(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        mock_db_manager = mock.Mock()
+        record = {'dateTime': random.randint(1, 9999)}
+        secondary_record = {'dateTime': random.randint(1, 9999)}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
+            SUT.data_queue.put((record['dateTime'], record))
+            SUT.secondary_queue.put((instance_name, secondary_record))
+
+            self.assertEqual(next(SUT.gen_replica_record(1, 0.1)), record)
+
+            # The main record is only yielded after the secondary queue is written.
+            mock_db_manager.addRecord.assert_called_once_with(secondary_record)
 
     def test_on_message_with_main_database(self):
         mock_engine = mock.Mock()

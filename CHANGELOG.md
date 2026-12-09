@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The requester writes replicated secondary-binding records on the WeeWX driver thread instead of
+  paho's network thread. SQLite connections are bound to the thread that opened them, so the
+  callback now only queues the records. Fixes `ProgrammingError: SQLite objects created in a
+  thread can only be used in that same thread` on the first replicated secondary record.
 - `mqttreplicate.py configure` provides configure-mode actions for the whole `[MQTTReplicate]`
   stanza, including `--validate`, `--create-example` and `--print-configspec`. `--validate`
   checks the structure and the requester/responder instance, `main` and `[DataBindings]`

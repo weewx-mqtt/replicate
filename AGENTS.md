@@ -90,6 +90,10 @@ source .devenv
   keeps a pool of threads over the request queue, joined on shutdown; the pool threads publish through
   the service's shared client, bounded by a fixed in-flight window (`throttle_count`) and confirmed via
   `MQTTMessageInfo.wait_for_publish`.
+- **The Requester's SQLite managers belong to the driver thread.** paho's callbacks only queue
+  records; `genLoopPackets`, `gen_replica_record` (before each main record) and `closePort` write
+  them. Never call `addRecord()` from `_on_message`: SQLite connections are bound to the thread that
+  opened them, and both the callback write and a cross-thread `close()` raise `ProgrammingError`.
 - **Config contract:** each side must have **exactly one** binding with `type = main`
   (0 or 2+ raise `ValueError` at construction). The Requester instance/binding names
   (e.g. `[[[weewx]]]`/`[[[[wx_binding]]]]`) must match the Responder's, but that pairing

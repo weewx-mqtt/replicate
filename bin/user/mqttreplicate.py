@@ -780,6 +780,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.subscribed = threading.Event()
 
         self.data_queue = queue.PriorityQueue()
+        # SQLite connections are bound to the thread that opened them, and paho's network thread
+        # is not it. Callbacks queue the secondary records; the driver thread writes them.
+        self.secondary_queue = queue.Queue()
 
         # paho's network loop owns the first connection and every reconnect.
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
@@ -898,10 +901,25 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 # For all records from the 'main' db, create an archive_record
                 self.data_queue.put((record['dateTime'], record))
             else:
-                self.data_bindings[data_binding]['dbmanager'].addRecord(record)
+                self.secondary_queue.put((data_binding, record))
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
+
+    def _write_secondary_records(self):
+        ''' Write the queued secondary records; only the driver thread may call this. '''
+        while True:
+            try:
+                data_binding_name, record = self.secondary_queue.get_nowait()
+            except queue.Empty:
+                return
+
+            try:
+                self.data_bindings[data_binding_name]['dbmanager'].addRecord(record)
+            except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+                # One bad record must not block the queue or stop the driver loop.
+                self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
+                self.logger.error(None, f"{traceback.format_exc()}")
 
     def _on_subscribe(self, _userdata, mid):
         if mid == self.response_topic_mid:
@@ -942,6 +960,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             try:
                 record = self.data_queue.get(True, wait_before_retry)[1]
                 tries = 0
+                # Write what arrived before this main record, so the NEW_ARCHIVE_RECORD
+                # handlers see the other databases up to date.
+                self._write_secondary_records()
                 yield record
             except queue.Empty:
                 tries += 1
@@ -952,6 +973,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
     def genLoopPackets(self):
         while True:
+            self._write_secondary_records()
+
             sleep_time = self.the_time + self.config.loop_interval - time.time()
             if sleep_time > 0:
                 time.sleep(sleep_time)
@@ -966,6 +989,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.logger.info(None, "Shutting down the loop.")
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
+        # No callback can enqueue now; write what arrived while shutting down.
+        self._write_secondary_records()
         for _, data_binding in self.data_bindings.items():
             if data_binding['dbmanager']:
                 data_binding['dbmanager'].close()

@@ -20,25 +20,33 @@ retried automatically until it connects; there is no connection retry setting to
 #### When instance is created
 
 - Thread is created to process data from responder (primary database(s)).
+- Opens the database managers; SQLite connections are bound to this thread.
 - Publishes a request for all records later than last record in database(s).
   - topic: replicate/request/instance-name
   - ResponseTopic property: replicate/response/clientid
   - UserProperty property: data_binding = instance-name/responder-binding-name
   - Note: 'main' binding request is done last
-- Note: The response will be processed in the secondary thread.
+- Note: The network thread queues the responses; this thread writes them.
 
 #### genStartupRecords
 
 - Processes 'main' binding data queue.
+- Writes the queued other binding records before each 'main' record.
 
 #### genArchiveRecords
 
 - Processes the 'main' binding data queue.
+- Writes the queued other binding records before each 'main' record.
 
 #### genLoopPackets
 
 - Generates 'empty' packets
   - Required for WeeWX processing.
+- Writes the queued other binding records.
+
+#### closePort
+
+- Stops the network loop, writes the records that were still queued, then closes the managers.
 
 ### Child thread
 
@@ -48,9 +56,9 @@ retried automatically until it connects; there is no connection retry setting to
 - Subscribes to 'archive' topic to receive 'archive' data.
   - topic: replicate/archive
 - Runs paho mqtt via the network loop (loop_start); the connection retries until it succeeds.
-- When MQTT message is received
+- When MQTT message is received, queues the record for the top-level thread; it never touches a database.
   - For 'main' database, data put into the queue to be processed by the primary thread (genStartupRecords or genArchiveRecords).
-  - For other databases, database is updated directly.
+  - For other databases, data put into the secondary queue to be written by the primary thread.
 
 ## Responder
 
