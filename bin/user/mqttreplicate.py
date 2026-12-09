@@ -717,6 +717,8 @@ class MQTTRequesterConfig:
     host: str = None
     port: int = None
     keepalive: int = None
+    username: str = None
+    password: str = None
     log_mqtt: bool = None
     wait_for_thread_shutdown: int = None
 
@@ -751,6 +753,8 @@ def parse_requester_config(config_dict, logger):
         host=stn_dict.get('host', 'localhost'),
         port=to_int(stn_dict.get('port', 1883)),
         keepalive=to_int(stn_dict.get('keepalive', 60)),
+        username=stn_dict.get('username') or None,
+        password=stn_dict.get('password') or None,
         log_mqtt=to_bool(stn_dict.get('log_mqtt', False)),
         wait_for_thread_shutdown=wait_for_thread_shutdown,
     )
@@ -776,6 +780,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self._build_data_bindings(config_dict)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log

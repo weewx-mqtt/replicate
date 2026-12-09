@@ -80,6 +80,10 @@ class TestMQTTRequester(unittest.TestCase):
             client_id = f'MQTTReplicateRequest-{random_int}'
             self.assertEqual(SUT.config.wait_for_thread_shutdown, 20)
             mocks.mqtt_client.assert_called_once_with(SUT.logger, client_id, None)
+            # The requester connects without authentication unless configured.
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
             # paho's network loop owns the connection and the reconnect.
             SUT.mqtt_client.connect_async.assert_called_once_with('localhost', 1883, 60)
             SUT.mqtt_client.loop_start.assert_called_once_with()
@@ -99,6 +103,33 @@ class TestMQTTRequester(unittest.TestCase):
                 }
             }
             self.assertDictEqual(SUT.data_bindings, expected_results)
+
+    def test_init_with_credentials(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(
+            requester_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
+
+        with patched_requester() as mocks:
+            mocks.manager.open_manager.return_value = mock.Mock()
+
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertEqual(SUT.config.username, 'mqtt-user')
+            self.assertEqual(SUT.config.password, 'mqtt-secret')
+            SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+
+    def test_blank_credentials_are_unset(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(
+            requester_overrides={'username': '', 'password': ''})
+
+        with patched_requester() as mocks:
+            mocks.manager.open_manager.return_value = mock.Mock()
+
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
 
     def test_init_log_mqtt_string(self):
         mock_engine = mock.Mock()
