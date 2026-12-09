@@ -100,6 +100,39 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 20.
         wait_for_thread_shutdown = 20
 
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Turn TLS on and off.
+            # The default value is true when this section is present.
+            # The install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # The default value is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # The default value is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection.
+            # Specify None to use the defaults.
+            # The default value is None.
+            ciphers = None
+
+            # The private key.
+            # The default value is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # The default value is tlsv12.
+            tls_version = tlsv12
+
         # This configures the replicating instance(s).
         # Each replicating instance name needs to match an entry in a MQTTReplicate [[Responder]] section.
         # A replicating instance consists of a set of primary (source) databases to replicate.
@@ -193,6 +226,39 @@ MQTTREPLICATE_CONFIG = """
         # The request topic is the topic that the requester uses to request 'catchup'/'backfill' data.
         # So, the responser subscribes to this topic
         request_topic = replicate/request
+
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Turn TLS on and off.
+            # The default value is true when this section is present.
+            # The install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # The default value is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # The default value is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection.
+            # Specify None to use the defaults.
+            # The default value is None.
+            ciphers = None
+
+            # The private key.
+            # The default value is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # The default value is tlsv12.
+            tls_version = tlsv12
 
         # This configures the replicating instance.
         # There can be only one replicating instance in a running WeeWX instance

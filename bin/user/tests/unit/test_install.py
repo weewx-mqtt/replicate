@@ -75,6 +75,13 @@ class TestInstallConfig(unittest.TestCase):
             for option in ('username', 'password'):
                 self.assertIn(option, self.config['MQTTReplicate'][side].scalars)
 
+    def test_both_sections_have_the_tls_options(self):
+        for side in ('Requester', 'Responder'):
+            tls = self.config['MQTTReplicate'][side]['tls']
+            for option in ('enable', 'ca_certs', 'certfile', 'certs_required',
+                           'ciphers', 'keyfile', 'tls_version'):
+                self.assertIn(option, tls.scalars)
+
     def test_the_request_topics_match(self):
         requester = self.config['MQTTReplicate']['Requester']
         responder = self.config['MQTTReplicate']['Responder']
