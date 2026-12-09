@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The requester and responder support TLS with a `[[[tls]]]` subsection (`enable`, `ca_certs`,
+  `certfile`, `certs_required`, `ciphers`, `keyfile`, `tls_version`), using the shared
+  `mqttcommon.configure_tls()`. `tls` is now a reserved instance name, and the two sides can use
+  different TLS settings. The install template ships `enable = false`.
 - The requester and responder can authenticate to the broker with `username` and `password`. Set
   both or neither; a blank or missing pair connects anonymously. The two sides connect
   independently and can use different credentials. `configure --validate` reports a section that
