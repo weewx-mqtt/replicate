@@ -1095,6 +1095,16 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        password =
+
         # Controls the MQTT logging.
         # Default is false.
         log_mqtt = false
@@ -1167,6 +1177,16 @@ CONFIG_SPEC_TEXT = """ \
         # Maximum period in seconds allowed between communications with the broker.
         # Default is 60.
         keepalive = 60
+
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        password =
 
         # Controls the MQTT logging.
         # Default is false.

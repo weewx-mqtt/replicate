@@ -126,12 +126,14 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
         self.assertEqual(error_msgs,
                          ['A value is required for MQTTReplicate-Requester-weather-wx_binding-secondary_data_binding.'])
 
-    def test_the_password_option_is_unknown(self):
-        error_msgs, _ = self._validate(configobj.ConfigObj({
-            'Responder': {'password': 'secret'},
+    def test_the_credentials_options_are_accepted(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {'username': 'user', 'password': 'secret'},
+            'Responder': {'username': 'user', 'password': 'secret'},
         }))
 
-        self.assertEqual(error_msgs, ['Unknown option, MQTTReplicate-Responder-password.'])
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
 
     def test_the_requester_enable_option_is_deprecated(self):
         error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
