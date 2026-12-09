@@ -71,6 +71,8 @@ class TestMQTTResponder(unittest.TestCase):
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
             SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
+            self.assertIsNone(SUT.config.tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(None)
             # The thread_error event must be shared with the threads,
             # so a thread failure is seen by the service.
             self.assertEqual(SUT.thread_error, mocks.threading.Event())
@@ -125,6 +127,21 @@ class TestMQTTResponder(unittest.TestCase):
 
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
+
+    def test_init_with_tls(self):
+        mock_engine = mock.Mock()
+        tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
+        config, instance_name, binding_name = create_responder_service_config(
+            section_overrides={'tls': tls})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertDictEqual(dict(SUT.config.tls), tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(SUT.config.tls)
+            # 'tls' is reserved, so it is not treated as a replicating instance.
+            self.assertEqual(SUT.config.instance_name, instance_name)
+            self.assertEqual(list(SUT.data_bindings), [f'{instance_name}/{binding_name}'])
 
     def test_request_topic_appends_the_instance_name(self):
         mock_engine = mock.Mock()

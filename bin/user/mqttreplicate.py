@@ -289,6 +289,7 @@ class MQTTResponderConfig:
     keepalive: int = None
     username: str = None
     password: str = None
+    tls: dict = None
     subscribe_qos: int = None
     publish_qos: int = None
     max_responder_threads: int = None
@@ -313,13 +314,14 @@ def parse_responder_config(config_dict, logger):
     sanitized_service_dict = {k: service_dict[k] for k in set(list(service_dict.keys())) - set(exclude_keys)}
     logger.debug(None, f"Sanitized configuration (removed: {', '.join(exclude_keys)}): {sanitized_service_dict}.")
 
-    if len(service_dict.sections) > 1:
+    instance_names = _instance_names(service_dict)
+    if len(instance_names) > 1:
         raise AttributeError("Only one instance is allowed.")
 
-    if not service_dict.sections:
+    if not instance_names:
         raise AttributeError("At least one instance is required.")
 
-    instance_name = service_dict.sections[0]
+    instance_name = instance_names[0]
     # request_topic is a prefix on both sides; the instance name is what keeps
     # instances on a shared broker apart.
     request_topic = service_dict.get('request_topic', REQUEST_TOPIC)
@@ -340,6 +342,7 @@ def parse_responder_config(config_dict, logger):
         keepalive=to_int(service_dict.get('keepalive', 60)),
         username=service_dict.get('username') or None,
         password=service_dict.get('password') or None,
+        tls=service_dict.get(TLS_SECTION),
         subscribe_qos=to_int(service_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(service_dict.get('publish_qos', 1)),
         max_responder_threads=to_int(service_dict.get('max_responder_threads', 1)),
@@ -392,6 +395,7 @@ class MQTTResponder(weewx.engine.StdService):
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
         self.mqtt_client.set_credentials(self.config.username, self.config.password)
+        self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log
