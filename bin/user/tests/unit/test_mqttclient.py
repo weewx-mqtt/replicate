@@ -72,6 +72,41 @@ class TestMQTTClient(unittest.TestCase):
 
             mock_apply_credentials.assert_called_once_with(SUT.client, 'username', 'password')
 
+    def test_tls_is_configured_when_enabled(self):
+        SUT, _, _ = self._make_client()
+        tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls(tls)
+
+            mock_configure_tls.assert_called_once_with(SUT.client, tls, format_error=mock.ANY)
+            format_error = mock_configure_tls.call_args.kwargs['format_error']
+            self.assertEqual(format_error('tls_version', 'bogus'), "Invalid 'tls_version', bogus.")
+
+    def test_tls_defaults_to_enabled_when_the_section_is_present(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls({'ca_certs': '/path/ca_certs'})
+
+            mock_configure_tls.assert_called_once()
+
+    def test_tls_is_skipped_when_disabled(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls({'enable': 'false'})
+
+            mock_configure_tls.assert_not_called()
+
+    def test_tls_is_skipped_when_absent(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls(None)
+
+            mock_configure_tls.assert_not_called()
+
     def test_the_network_loop_owns_the_connection(self):
         SUT, _, mock_create_client = self._make_client()
 

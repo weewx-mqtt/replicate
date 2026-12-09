@@ -223,6 +223,16 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
         ''' Set the credentials used to authenticate with the broker. '''
         mqttcommon.apply_credentials(self.client, username, password)
 
+    def set_tls(self, tls_dict):
+        ''' Configure TLS when the section is present and enabled. '''
+        if not tls_dict or not to_bool(tls_dict.get('enable', True)):
+            return
+
+        def format_error(option, value):
+            return f"Invalid '{option}', {value}."
+
+        mqttcommon.configure_tls(self.client, tls_dict, format_error=format_error)
+
     def connect(self, host, port, keepalive):
         ''' Connect to the MQTT server. '''
         mqttcommon.connect(self.client, mqttcommon.API_V2_MQTT5, host=host, port=port, keepalive=keepalive)
