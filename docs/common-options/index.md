@@ -6,6 +6,7 @@ nav_order: 2
 ## The `[MQTTReplicate]` section
 
 This configures the MQTT connection and any necessary WeeWX options.
+The requester and responder connect independently, so each can use its own broker credentials.
 
 ### driver = user.mqttreplicate
 

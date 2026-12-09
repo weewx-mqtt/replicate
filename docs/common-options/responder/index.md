@@ -29,6 +29,20 @@ The default value is 1883.
 Maximum period in seconds allowed between communications with the broker.
 The default is 60.
 
+### username
+
+The username for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset; leave both unset when the broker allows anonymous access.
+
+### password
+
+The password for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset.
+Quote the value if it contains a `#` or `;`.
+The password is removed from the debug configuration log.
+
 ### log_mqtt
 
 Controls the MQTT logging.
