@@ -623,5 +623,74 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIn(('data_binding', instance_name), properties.UserProperty)
             self.assertIn(('metadata', 'true'), properties.UserProperty)
 
+    def test_catchup_options_default_to_unset(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            properties = SUT.mqtt_client.publish.call_args_list[-1][1]['properties']
+            names = [name for name, _value in properties.UserProperty]
+
+            self.assertEqual(SUT.config.limit, 0)
+            self.assertIsNone(SUT.config.end_timestamp)
+            self.assertNotIn('limit', names)
+            self.assertNotIn('end_timestamp', names)
+
+    def test_catchup_options_are_parsed(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(
+            requester_overrides={'limit': 100, 'end_timestamp': 1700000000})
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertEqual(SUT.config.limit, 100)
+            self.assertEqual(SUT.config.end_timestamp, 1700000000)
+
+    def test_blank_catchup_options_are_unset(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(
+            requester_overrides={'limit': '', 'end_timestamp': ''})
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            # An option left blank in the config is the same as not setting it.
+            self.assertEqual(SUT.config.limit, 0)
+            self.assertIsNone(SUT.config.end_timestamp)
+
+    def test_request_records_sends_the_catchup_options(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.config.limit = 100
+            SUT.config.end_timestamp = 1700000000
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT.request_records(instance_name, 1, 'request/topic', 0)
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            # Both are sent; the responder decides that the end timestamp wins.
+            self.assertIn(('limit', '100'), properties.UserProperty)
+            self.assertIn(('end_timestamp', '1700000000'), properties.UserProperty)
+
+    def test_on_message_metadata_logs_more_records(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': True, 'has_more': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('has more records' in message for message in messages))
+
 if __name__ == '__main__':
     helpers.run_tests()
