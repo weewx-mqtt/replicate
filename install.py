@@ -43,6 +43,28 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 10.
         archive_wait_before_retry = 10
 
+        # The maximum number of records to request when performing a 'catchup'.
+        # The responder may send fewer, if its max_limit is lower.
+        # A value of 0 requests every missing record.
+        # The default value is 0.
+        limit = 0
+
+        # The timestamp (epoch seconds) of the last record to request.
+        # Overrides limit, and is mainly useful when running the requester standalone.
+        # The default value is unset.
+        end_timestamp =
+
+        # Ask the responder for a progress message every N records.
+        # Values below the responder's batch_size are raised to it.
+        # A value of 0 asks for only the final message.
+        # The default value is 0.
+        chunk = 0
+
+        # Ask the responder for the timestamp of every record in its progress messages.
+        # Use it with chunk, so each message stays small.
+        # The default value is false.
+        metadata_timestamps = false
+
         # The MQTT QOS when subscribing to a topic.
         # The default value is 1.
         subscribe_qos = 1
@@ -154,6 +176,11 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 60.
         delta = 60
 
+        # The maximum number of records sent in one response, whatever the requester asks for.
+        # A value of 0 means no limit.
+        # The default value is 0.
+        max_limit = 0
+
         # The number of catchup records published in a batch.
         # After each batch the responder waits for the publishes to be acknowledged.
         # The default value is 200.
@@ -162,6 +189,11 @@ MQTTREPLICATE_CONFIG = """
         # Seconds to sleep between catchup batches, to pace the broker and yield to other threads.
         # The default value is 0.1.
         batch_sleep = 0.1
+
+        # The number of catchup records handed to paho before waiting for acknowledgements.
+        # This keeps paho's own queue from growing; a value of 0 means no limit.
+        # The default value is 50.
+        inflight_limit = 50
 
         # At shutdown, the seconds to wait for in-flight publishes to be acknowledged.
         # The default value is 2.

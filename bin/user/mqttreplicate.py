@@ -1439,6 +1439,27 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 10.
         archive_wait_before_retry = 10
 
+        # The maximum number of records to request when performing a catchup.
+        # The responder may send fewer, if its max_limit is lower.
+        # A value of 0 requests every missing record.
+        # Default is 0.
+        limit = 0
+
+        # The timestamp (epoch seconds) of the last record to request.
+        # Overrides limit, and is mainly useful when running standalone.
+        # Default is unset.
+        end_timestamp =
+
+        # Ask the responder for a progress message every N records.
+        # Values below the responder's batch_size are raised to it.
+        # A value of 0 asks for only the final message.
+        # Default is 0.
+        chunk = 0
+
+        # Ask the responder for the timestamp of every record in its progress messages.
+        # Default is false.
+        metadata_timestamps = false
+
         # The MQTT QOS when subscribing to a topic.
         # Default is 1.
         subscribe_qos = 1
@@ -1545,6 +1566,11 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         delta = 60
 
+        # The maximum number of records sent in one response, whatever the requester asks for.
+        # A value of 0 means no limit.
+        # Default is 0.
+        max_limit = 0
+
         # The number of catchup records in a batch.
         # Default is 200.
         batch_size = 200
@@ -1552,6 +1578,11 @@ CONFIG_SPEC_TEXT = """ \
         # Seconds to sleep between catchup batches.
         # Default is 0.1.
         batch_sleep = 0.1
+
+        # The number of records handed to paho before waiting for acknowledgements.
+        # A value of 0 means no limit.
+        # Default is 50.
+        inflight_limit = 50
 
         # Seconds to wait for in-flight publishes at shutdown.
         # Default is 2.

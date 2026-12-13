@@ -56,6 +56,33 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
         self.assertEqual(error_msgs, [])
         self.assertEqual(warn_msgs, [])
 
+    def test_the_catchup_options_are_known(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {
+                'limit': '100',
+                'end_timestamp': '1700000000',
+                'chunk': '25',
+                'metadata_timestamps': 'true',
+                'weather': {
+                    'wx_binding': {
+                        'type': 'main',
+                        'secondary_data_binding': 'wx_binding',
+                    },
+                },
+            },
+            'Responder': {
+                'enable': 'false',
+                'max_limit': '1000',
+                'inflight_limit': '20',
+                'weather': {
+                    'wx_binding': {'type': 'main'},
+                },
+            },
+        }))
+
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
     def test_unknown_top_level_option(self):
         error_msgs, _ = self._validate(configobj.ConfigObj({'bogus': '1'}))
 

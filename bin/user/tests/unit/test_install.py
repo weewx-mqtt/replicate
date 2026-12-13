@@ -58,6 +58,18 @@ class TestInstallConfig(unittest.TestCase):
     def test_the_template_keys_are_in_the_spec(self):
         self._check_subset(self.config['MQTTReplicate'], self.spec['MQTTReplicate'], 'MQTTReplicate')
 
+    def test_the_requester_has_the_catchup_options(self):
+        requester = self.config['MQTTReplicate']['Requester']
+
+        for option in ('limit', 'end_timestamp', 'chunk', 'metadata_timestamps'):
+            self.assertIn(option, requester.scalars)
+
+    def test_the_responder_has_the_catchup_options(self):
+        responder = self.config['MQTTReplicate']['Responder']
+
+        for option in ('max_limit', 'inflight_limit'):
+            self.assertIn(option, responder.scalars)
+
     def test_the_requester_has_no_enable_option(self):
         self.assertNotIn('enable', self.config['MQTTReplicate']['Requester'].scalars)
 
