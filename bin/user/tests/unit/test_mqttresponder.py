@@ -309,6 +309,24 @@ class TestMQTTResponder(unittest.TestCase):
             mocks.logger.return_value.info.assert_called_once_with(
                 None, f'({SUT.config.client_id}) MQTT log: {msg}')
 
+    def test_max_limit_defaults_to_no_limit(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.max_limit, 0)
+
+    def test_max_limit_is_parsed(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(section_overrides={'max_limit': 100})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.max_limit, 100)
+
     def test_on_message(self):
         mock_engine = mock.Mock()
         config, _, _ = create_responder_service_config()

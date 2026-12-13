@@ -25,6 +25,36 @@ def create_thread(logger, thread_error, data_queue, config, config_dict, mqtt_cl
                                                   config, config_dict, mqtt_client)
 
 
+def publish_records(options, records, *, max_limit=0, batch_size=2):
+    """ Publish a response's records with the given request options. """
+    config, instance_name, binding_name = create_responder_thread_config_dict()
+    data = {
+        'topic': helpers.random_string(),
+        'data_binding': f'{instance_name}/{binding_name}',
+        'properties': None,
+        'start_timestamp': 0,
+        'options': options,
+    }
+    thread_config = user.mqttreplicate.MQTTResponderConfig(
+        instance_name=instance_name, batch_size=batch_size, batch_sleep=0,
+        log_msg_count=1000, keepalive=60, publish_qos=1, max_limit=max_limit)
+
+    with mock.patch('user.mqttreplicate.threading'):
+        with mock.patch('user.mqttreplicate.weewx.manager'):
+            db_manager = mock.Mock()
+            db_manager.genBatchRecords.return_value = records
+            client = mock.Mock()
+            client.publish.return_value = mock.Mock(rc=0, mid=1)
+            logger = mock.Mock()
+            SUT = create_thread(logger, mock.Mock(), mock.Mock(),
+                                thread_config, config, client)
+            SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
+
+            summary = SUT._publish_records(data)
+
+    return summary, db_manager, client, logger
+
+
 class TestMQTTResponderThread(unittest.TestCase):
     def test_init(self):
         mock_logger = mock.Mock()
@@ -160,6 +190,44 @@ class TestMQTTResponderThread(unittest.TestCase):
                 # A record never carries a message_type.
                 self.assertEqual(mock_mqtt_client.publish.call_args_list[0][1]['properties'],
                                  data['properties'])
+
+    def test_respond_metadata_reports_a_truncated_response(self):
+        mock_logger = mock.Mock()
+        config, instance_name, binding_name = create_responder_thread_config_dict()
+        records = [{'dateTime': index} for index in range(3)]
+
+        with mock.patch('user.mqttreplicate.threading'):
+            with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
+                mock_db_manager = mock.Mock()
+                mock_manager.open_manager.return_value = mock_db_manager
+                mock_db_manager.genBatchRecords.return_value = records
+
+                data = {
+                    'topic': helpers.random_string(),
+                    'data_binding': f'{instance_name}/{binding_name}',
+                    'properties': helpers.random_string(),
+                    'start_timestamp': helpers.random_string(),
+                    'options': {'metadata': 'true', 'limit': '2'},
+                }
+                mock_mqtt_client = mock.Mock()
+                mock_mqtt_client.publish.return_value = mock.Mock(rc=0)
+
+                thread_config = user.mqttreplicate.MQTTResponderConfig(
+                    instance_name=instance_name, log_msg_count=1000,
+                    batch_size=200, batch_sleep=0.1, keepalive=60, publish_qos=1)
+                SUT = create_thread(mock_logger, mock.Mock(), mock.Mock(),
+                                    thread_config, config, mock_mqtt_client)
+                SUT.data_bindings[data['data_binding']]['dbmanager'] = mock_db_manager
+
+                SUT._respond(data)
+
+                # Two records, then the metadata saying more are waiting.
+                self.assertEqual(mock_mqtt_client.publish.call_count, 3)
+                metadata = json.loads(mock_mqtt_client.publish.call_args_list[2][0][1])
+                self.assertEqual(metadata['record_count'], 2)
+                self.assertEqual(metadata['last_timestamp'], 1)
+                self.assertTrue(metadata['has_more'])
+                self.assertTrue(metadata['final'])
 
     def test_metadata_requested_reads_the_request_option(self):
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested({}))
@@ -391,33 +459,85 @@ class TestMQTTResponderThread(unittest.TestCase):
                     self.assertEqual(list(SUT.inflight.inflight.values()), [message_info])
 
     def test_publish_records_summarizes_an_empty_response(self):
-        mock_logger = mock.Mock()
-        config, instance_name, binding_name = create_responder_thread_config_dict()
-        data = {
-            'topic': helpers.random_string(),
-            'data_binding': f'{instance_name}/{binding_name}',
-            'properties': None,
-            'start_timestamp': 0,
-        }
-        thread_config = user.mqttreplicate.MQTTResponderConfig(
-            instance_name=instance_name, batch_size=2, batch_sleep=0,
-            log_msg_count=1000, keepalive=60, publish_qos=1)
-
-        with mock.patch('user.mqttreplicate.threading'):
-            with mock.patch('user.mqttreplicate.weewx.manager'):
-                db_manager = mock.Mock()
-                db_manager.genBatchRecords.return_value = []
-                client = mock.Mock()
-                SUT = create_thread(mock_logger, mock.Mock(), mock.Mock(),
-                                    thread_config, config, client)
-                SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
-
-                summary = SUT._publish_records(data)
+        summary, _, client, _ = publish_records({}, [])
 
         self.assertEqual(summary.record_count, 0)
         self.assertIsNone(summary.first_timestamp)
         self.assertIsNone(summary.last_timestamp)
+        self.assertFalse(summary.has_more)
         client.publish.assert_not_called()
+
+    def test_publish_records_forwards_the_end_timestamp(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        # An end timestamp overrides the request's limit.
+        summary, db_manager, client, _ = publish_records(
+            {'end_timestamp': '1700000600', 'limit': '2'}, records)
+
+        db_manager.genBatchRecords.assert_called_once_with(0, 1700000600)
+        self.assertEqual(summary.record_count, 5)
+        self.assertFalse(summary.has_more)
+        self.assertEqual(client.publish.call_count, 5)
+
+    def test_publish_records_stops_at_the_requested_limit(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        summary, db_manager, client, _ = publish_records({'limit': '2'}, records)
+
+        db_manager.genBatchRecords.assert_called_once_with(0, None)
+        self.assertEqual(summary.record_count, 2)
+        self.assertEqual(summary.last_timestamp, 1)
+        # The record that stopped the response proves more are waiting.
+        self.assertTrue(summary.has_more)
+        self.assertEqual(client.publish.call_count, 2)
+
+    def test_publish_records_stops_at_the_max_limit(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        summary, _, client, _ = publish_records({'limit': '5'}, records, max_limit=1)
+
+        self.assertEqual(summary.record_count, 1)
+        self.assertTrue(summary.has_more)
+        self.assertEqual(client.publish.call_count, 1)
+
+    def test_publish_records_end_timestamp_still_honours_the_max_limit(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        summary, db_manager, _, _ = publish_records(
+            {'end_timestamp': '1700000600'}, records, max_limit=2)
+
+        db_manager.genBatchRecords.assert_called_once_with(0, 1700000600)
+        # The end replaces the request's limit, but the responder's cap still applies.
+        self.assertEqual(summary.record_count, 2)
+        self.assertTrue(summary.has_more)
+
+    def test_publish_records_reports_the_end_of_the_data(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        summary, _, _, _ = publish_records({'limit': '5'}, records)
+
+        # Exactly the limit, with nothing left over, is not a truncated response.
+        self.assertEqual(summary.record_count, 5)
+        self.assertFalse(summary.has_more)
+
+    def test_publish_records_ignores_an_invalid_limit(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        summary, _, _, logger = publish_records({'limit': 'many'}, records)
+
+        self.assertEqual(summary.record_count, 5)
+        self.assertFalse(summary.has_more)
+        self.assertIn("Ignoring the 'limit' request option", logger.error.call_args[0][1])
+
+    def test_publish_records_ignores_a_negative_end_timestamp(self):
+        records = [{'dateTime': index} for index in range(2)]
+
+        summary, db_manager, _, logger = publish_records({'end_timestamp': '-1'}, records)
+
+        db_manager.genBatchRecords.assert_called_once_with(0, None)
+        self.assertEqual(summary.record_count, 2)
+        self.assertIn("Ignoring the 'end_timestamp' request option",
+                      logger.error.call_args[0][1])
 
     def test_drain_inflight_waits_within_the_timeout(self):
         mock_logger = mock.Mock()

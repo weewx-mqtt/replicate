@@ -293,6 +293,7 @@ class MQTTResponderConfig:
     delta: int = None
     batch_size: int = None
     batch_sleep: float = None
+    max_limit: int = None
     wait_for_inflight: int = None
     log_msg_count: int = None
     host: str = None
@@ -346,6 +347,7 @@ def parse_responder_config(config_dict, logger):
         delta=to_int(service_dict.get('delta', 60)),
         batch_size=to_int(service_dict.get('batch_size', 200)),
         batch_sleep=to_float(service_dict.get('batch_sleep', 0.1)),
+        max_limit=to_int(service_dict.get('max_limit', 0)) or 0,
         wait_for_inflight=to_int(service_dict.get('wait_for_inflight', 2)),
         log_msg_count=to_int(service_dict.get('log_msg_count', 1000)),
         host=service_dict.get('host', 'localhost'),
@@ -582,6 +584,7 @@ class ResponseSummary:
     record_count: int = 0
     first_timestamp: int = None
     last_timestamp: int = None
+    has_more: bool = False
 
     def add(self, timestamp):
         ''' Add one sent record. '''
@@ -674,24 +677,67 @@ class MQTTResponderThread(threading.Thread):
     def _publish_records(self, data):
         ''' Publish the records for one request; return what was sent. '''
         summary = ResponseSummary()
+        end_timestamp = self._request_count(data, 'end_timestamp')
+        limit = self._response_limit(data, end_timestamp)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
-                          f'properties {data["properties"]}')
+                          f'properties {data["properties"]} '
+                          f'end_timestamp {end_timestamp} limit {limit}')
         for record in self.data_bindings[data['data_binding']]['dbmanager']\
-                .genBatchRecords(data['start_timestamp']):
-            summary.add(record['dateTime'])
-            mqtt_message_info = self._publish_record(data, record)
-            if mqtt_message_info is not None:
-                self._track_inflight(mqtt_message_info)
-
-            if summary.record_count % self.config.log_msg_count == 0:
-                self.logger.info(None, f"{summary.record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
-                                 "have been published.")
-
-            self._pace_batch(data, summary.record_count)
+                .genBatchRecords(data['start_timestamp'], end_timestamp):
+            if self._response_limit_reached(summary, limit):
+                summary.has_more = True
+                break
+            self._publish_one(data, record, summary)
 
         return summary
+
+    @staticmethod
+    def _response_limit_reached(summary, limit):
+        ''' Whether the response has sent every record it was asked for.
+
+        The record is already in hand, so a stop here means the responder has more to send. '''
+        return bool(limit) and summary.record_count >= limit
+
+    def _publish_one(self, data, record, summary):
+        ''' Publish one record, track it, log the progress and pace the batch. '''
+        summary.add(record['dateTime'])
+        mqtt_message_info = self._publish_record(data, record)
+        if mqtt_message_info is not None:
+            self._track_inflight(mqtt_message_info)
+
+        if summary.record_count % self.config.log_msg_count == 0:
+            self.logger.info(None, f"{summary.record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
+                             "have been published.")
+
+        self._pace_batch(data, summary.record_count)
+
+    def _response_limit(self, data, end_timestamp):
+        ''' The records to send: the request's limit, capped by the responder's max_limit.
+
+        An end timestamp replaces the request's limit, but max_limit still protects the
+        responder, so one request can never be larger than it allows. '''
+        requested = 0 if end_timestamp else self._request_count(data, 'limit') or 0
+        if not self.config.max_limit:
+            return requested
+        if not requested:
+            return self.config.max_limit
+        return min(requested, self.config.max_limit)
+
+    def _request_count(self, data, name):
+        ''' A non-negative integer request option, or None when it is absent or unusable. '''
+        value = data.get('options', {}).get(name)
+        if value is None or value == '':
+            return None
+        try:
+            count = to_int(value)
+        except (TypeError, ValueError):
+            count = None
+        if count is None or count < 0:
+            self.logger.error(None, f"Ignoring the '{name}' request option: {value}.")
+            return None
+        return count
 
     def _publish_record(self, data, record):
         ''' Publish one catchup record; return its message info, or None on a refused publish. '''
@@ -706,7 +752,7 @@ class MQTTResponderThread(threading.Thread):
                     'first_timestamp': summary.first_timestamp,
                     'last_timestamp': summary.last_timestamp,
                     'final': True,
-                    'has_more': False,
+                    'has_more': summary.has_more,
                     'incomplete': False}
         payload = json.dumps(metadata)
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
