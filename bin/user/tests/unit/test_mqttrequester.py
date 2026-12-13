@@ -717,6 +717,46 @@ class TestMQTTRequester(unittest.TestCase):
             messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
             self.assertTrue(any('last timestamp is unusable' in message for message in messages))
 
+    def test_a_stalled_window_ends_the_catchup(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        # The responder claims there is more, but its last record is behind the window start.
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 1700000900, 'final': True, 'has_more': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700001000}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            # Asking again from a start that did not move would loop forever.
+            self.assertEqual(SUT.pending_catchup, {})
+            self.assertEqual(SUT.catchup_continuation, {})
+            self.assertEqual(SUT.catchup_start, {})
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('did not move past' in message for message in messages))
+
+    def test_request_records_tracks_the_window_start(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.catchup_start = {}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._continue_catchup()
+
+            # The next window's start is what the following window has to beat.
+            self.assertEqual(SUT.catchup_start, {instance_name: 1700000001})
+
     def test_on_message_metadata_logs_an_incomplete_response(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

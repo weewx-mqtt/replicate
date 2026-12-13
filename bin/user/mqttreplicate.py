@@ -1045,6 +1045,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.pending_catchup = {}
         # The start of the next window for a binding whose last response reported more records.
         self.catchup_continuation = {}
+        # The start of the request currently outstanding, so a window has to make progress.
+        self.catchup_start = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1251,11 +1253,20 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             self.logger.error(None, f"The responder reported more records for {data_binding} "
                               f"but the last timestamp is unusable: {last_timestamp}.")
             return None
-        return last + 1
+
+        next_start = last + 1
+        current_start = self.catchup_start.get(data_binding)
+        if current_start is not None and next_start <= current_start:
+            self.logger.error(None, f"The responder reported more records for {data_binding} "
+                              f"but did not move past {self._format_timestamp(current_start)}; "
+                              'ending the catchup rather than asking again.')
+            return None
+        return next_start
 
     def _clear_pending_catchup(self, data_binding):
         ''' Clear one outstanding 'catchup' when its last response has no more records. '''
         self.catchup_continuation.pop(data_binding, None)
+        self.catchup_start.pop(data_binding, None)
         if data_binding not in self.pending_catchup:
             return
         remaining = self.pending_catchup[data_binding] - 1
@@ -1461,6 +1472,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # A continuation is the same 'catchup', so it must not add a second pending entry.
         if not continuing:
             self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
+        self.catchup_start[data_binding_name] = last_ts
 
         self.mqtt_client.publish(topic,
                                  last_ts,
