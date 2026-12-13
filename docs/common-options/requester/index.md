@@ -116,9 +116,11 @@ The default value is 10.
 
 ### limit
 
-The maximum number of records to request when performing a 'catchup'.
+The maximum number of records to request in one 'catchup' response.
 The responder may send fewer, if its `max_limit` is lower.
-A value of 0 requests every missing record.
+While the responder reports that more records are available, the requester asks for the next
+response from the last record it received, but only after it has consumed the previous one.
+A value of 0 requests every missing record in a single response.
 The default value is 0.
 
 ### end_timestamp

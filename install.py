@@ -43,9 +43,11 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 10.
         archive_wait_before_retry = 10
 
-        # The maximum number of records to request when performing a 'catchup'.
+        # The maximum number of records to request in one 'catchup' response.
         # The responder may send fewer, if its max_limit is lower.
-        # A value of 0 requests every missing record.
+        # While the responder reports that more records are available, the next response is
+        # requested from the last record received, once the previous one has been consumed.
+        # A value of 0 requests every missing record in a single response.
         # The default value is 0.
         limit = 0
 

@@ -96,6 +96,11 @@ source .devenv
   secondary records. Never parse or call `addRecord()` from `_on_message`: SQLite connections are
   bound to the thread that opened them, and both a callback write and a cross-thread `close()`
   raise `ProgrammingError`.
+- **A catchup can run window by window.** With `limit` set, the responder stops at that many
+  records (or its `max_limit`) and reports `has_more` plus the last timestamp; the requester then
+  asks for the next window from `last_timestamp + 1`, but only once the previous window's queued
+  records have been consumed. The pending entry is per catchup, not per window, so the completion
+  sentinel is queued only when the last window reports no more.
 - **Config contract:** each side must have **exactly one** binding with `type = main`
   (0 or 2+ raise `ValueError` at construction). The Requester instance/binding names
   (e.g. `[[[weewx]]]`/`[[[[wx_binding]]]]`) must match the Responder's, but that pairing

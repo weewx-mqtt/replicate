@@ -191,7 +191,7 @@ waiting:
 | Option | Side | Controls |
 | --- | --- | --- |
 | start timestamp (request payload) | requester | The first record of the response. |
-| `limit` | requester | The records wanted; clamped by the responder's `max_limit`. |
+| `limit` | requester | The records wanted per response; clamped by the responder's `max_limit`. |
 | `end_timestamp` | requester | The last record wanted; overrides `limit`. |
 | `chunk` | requester | How often a metadata message is sent. |
 | `metadata_timestamps` | requester | The payload size of each metadata message. |
@@ -209,9 +209,11 @@ one metadata message per publish batch.
 ## When a response is not complete
 
 - **`has_more` is `true`:** the request's `limit`, or the responder's `max_limit`, stopped the
-  response while records remain. The requester logs this. The next startup continues from the
-  newest record it stored, so the rest is caught up then. This version does not request the next
-  window within one startup.
+  response while records remain. The requester asks for the next window from
+  `last_timestamp + 1`, but only after it has consumed the records of the previous one, so a slow
+  replica cannot be outrun. A requester that sets no `limit` gets one response instead, and a
+  responder that ignores `limit` (an older version) never reports `has_more`, so no continuation
+  is attempted.
 - **`incomplete` is `true`:** the responder could not publish every record, for example because
   paho refused a publish and the retries were exhausted. `error` has the reason and the
   requester logs the failure rather than reporting a complete 'catchup'.
@@ -239,7 +241,7 @@ An incomplete response, after the responder retried the refused publish:
 | Requester | Responder | Result |
 | --- | --- | --- |
 | Previous version | New | No metadata is requested, so none is sent. Unchanged. |
-| New | Previous version | No metadata is sent; 'catchup' ends on the timeout. `limit`, `end_timestamp` and `chunk` are ignored. |
+| New | Previous version | No metadata; the timeout ends it, and `limit`/`end_timestamp`/`chunk` are ignored (no `has_more`, no continuation). |
 | New | New | 'catchup' ends on the final metadata message. |
 
 The `limit`, `end_timestamp` and `chunk` options need the responder to be upgraded; the
