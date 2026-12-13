@@ -12,11 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waiting out `startup_max_tries * startup_wait_before_retry`, and logs when the responder reports
   that it could not publish the whole response. Metadata is sent only when the requester asks for
   it, so a previous requester keeps working unchanged against a new responder.
-- The requester can bound a 'catchup' with `limit` (records) and `end_timestamp`, and ask for
-  progress with `chunk` (a metadata message every N records, raised to the responder's
+- The requester can bound a 'catchup' with `limit` (records per response) and `end_timestamp`, and
+  ask for progress with `chunk` (a metadata message every N records, raised to the responder's
   `batch_size`) and `metadata_timestamps` (the sent timestamps). The responder caps a response with
   `max_limit` and reports `has_more` when it stopped early. Both are also available to the
   standalone requester as `--limit`, `--end-timestamp`, `--chunk` and `--metadata-timestamps`.
+- With `limit` set, a large 'catchup' is fetched window by window: the responder stops at the
+  limit (or its `max_limit`) and reports that more records are available, and the requester asks
+  for the next window from the last record it received, only after it has consumed the previous
+  one. The responder's window therefore follows the replica's actual progress, which is what bounds
+  the broker's per-client queue for a slow replica. The responder needs no change, and a requester
+  that leaves `limit` at 0 still gets a single response.
 - The requester parses the responses on the WeeWX driver thread instead of paho's network thread,
   so a large 'catchup' no longer keeps the network thread from reading the socket, and the broker's
   per-client queue is drained at socket speed.
