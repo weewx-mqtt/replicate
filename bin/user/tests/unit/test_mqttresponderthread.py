@@ -10,6 +10,7 @@
 import unittest
 import mock
 
+import json
 import random
 
 import helpers
@@ -57,12 +58,13 @@ class TestMQTTResponderThread(unittest.TestCase):
         mock_logger = mock.Mock()
         config, instance_name, binding_name = create_responder_thread_config_dict()
         publish_qos = helpers.random_string()
+        record = {'dateTime': 1700000000}
 
         with mock.patch('user.mqttreplicate.threading'):
             with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
                 mock_db_manager = mock.Mock()
                 mock_manager.open_manager.return_value = mock_db_manager
-                mock_db_manager.genBatchRecords.return_value = [{}]
+                mock_db_manager.genBatchRecords.return_value = [record]
 
                 data = {
                     'topic': helpers.random_string(),
@@ -93,7 +95,7 @@ class TestMQTTResponderThread(unittest.TestCase):
 
                 mock_manager.open_manager.assert_called_once()
                 mock_mqtt_client.publish.assert_called_once_with(data['topic'],
-                                                                 '{}',
+                                                                 json.dumps(record),
                                                                  publish_qos,
                                                                  False,
                                                                  properties=data['properties'])
@@ -104,6 +106,68 @@ class TestMQTTResponderThread(unittest.TestCase):
                 # The happy path must not signal a thread error.
                 mock_thread_error.set.assert_not_called()
 
+    def test_run_publishes_the_metadata_when_requested(self):
+        mock_logger = mock.Mock()
+        config, instance_name, binding_name = create_responder_thread_config_dict()
+        record = {'dateTime': 1700000000}
+
+        with mock.patch('user.mqttreplicate.threading'):
+            with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
+                mock_db_manager = mock.Mock()
+                mock_manager.open_manager.return_value = mock_db_manager
+                mock_db_manager.genBatchRecords.return_value = [record]
+
+                data = {
+                    'topic': helpers.random_string(),
+                    'data_binding': f'{instance_name}/{binding_name}',
+                    'properties': helpers.random_string(),
+                    'start_timestamp': helpers.random_string(),
+                    'options': {'metadata': 'true'},
+                }
+                mock_data_queue = mock.Mock()
+                mock_data_queue.get.side_effect = [data, None]
+
+                mock_mqtt_client = mock.Mock()
+                mock_mqtt_client.publish.return_value = mock.Mock(rc=0)
+
+                thread_config = user.mqttreplicate.MQTTResponderConfig(
+                    instance_name=instance_name,
+                    log_msg_count=1000,
+                    batch_size=200,
+                    batch_sleep=0.1,
+                    keepalive=60,
+                    publish_qos=1)
+                SUT = create_thread(mock_logger, mock.Mock(), mock_data_queue,
+                                    thread_config, config, mock_mqtt_client)
+
+                SUT.run()
+
+                self.assertEqual(mock_mqtt_client.publish.call_count, 2)
+                # The metadata goes out after the records, on the same topic.
+                metadata_call = mock_mqtt_client.publish.call_args_list[1]
+                self.assertEqual(metadata_call[0][0], data['topic'])
+                self.assertEqual(json.loads(metadata_call[0][1]),
+                                 {'chunk': 1,
+                                  'record_count': 1,
+                                  'first_timestamp': record['dateTime'],
+                                  'last_timestamp': record['dateTime'],
+                                  'final': True,
+                                  'has_more': False,
+                                  'incomplete': False})
+                self.assertEqual(metadata_call[1]['properties'].UserProperty,
+                                 [('data_binding', data['data_binding']),
+                                  ('message_type', 'metadata')])
+                # A record never carries a message_type.
+                self.assertEqual(mock_mqtt_client.publish.call_args_list[0][1]['properties'],
+                                 data['properties'])
+
+    def test_metadata_requested_reads_the_request_option(self):
+        self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested({}))
+        self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested(
+            {'options': {'metadata': 'false'}}))
+        self.assertTrue(user.mqttreplicate.MQTTResponderThread._metadata_requested(
+            {'options': {'metadata': 'true'}}))
+
     def test_run_publish_error_is_logged(self):
         mock_logger = mock.Mock()
         config, instance_name, binding_name = create_responder_thread_config_dict()
@@ -112,7 +176,7 @@ class TestMQTTResponderThread(unittest.TestCase):
             with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
                 mock_db_manager = mock.Mock()
                 mock_manager.open_manager.return_value = mock_db_manager
-                mock_db_manager.genBatchRecords.return_value = [{}]
+                mock_db_manager.genBatchRecords.return_value = [{'dateTime': 1700000000}]
 
                 data = {
                     'topic': helpers.random_string(),
@@ -157,7 +221,7 @@ class TestMQTTResponderThread(unittest.TestCase):
 
                     mock_db_manager = mock.Mock()
                     mock_manager.open_manager.return_value = mock_db_manager
-                    mock_db_manager.genBatchRecords.return_value = [{}]
+                    mock_db_manager.genBatchRecords.return_value = [{'dateTime': 1700000000}]
 
                     data = {
                         'topic': helpers.random_string(),
@@ -198,7 +262,7 @@ class TestMQTTResponderThread(unittest.TestCase):
             with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
                 mock_db_manager = mock.Mock()
                 mock_manager.open_manager.return_value = mock_db_manager
-                mock_db_manager.genBatchRecords.return_value = [{}]
+                mock_db_manager.genBatchRecords.return_value = [{'dateTime': 1700000000}]
 
                 mock_mqtt_client = mock.Mock()
                 mock_mqtt_client.publish.side_effect = Exception()
@@ -314,7 +378,10 @@ class TestMQTTResponderThread(unittest.TestCase):
                     SUT = create_thread(mock_logger, mock.Mock(), mock.Mock(), thread_config, config, client)
                     SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
 
-                    self.assertEqual(SUT._publish_records(data), 5)
+                    summary = SUT._publish_records(data)
+                    self.assertEqual(summary.record_count, 5)
+                    self.assertEqual(summary.first_timestamp, 0)
+                    self.assertEqual(summary.last_timestamp, 4)
                     self.assertEqual(client.publish.call_count, 5)
                     # Two full batches, each drained and paced before the next.
                     self.assertEqual(message_info.wait_for_publish.call_count, 2)
@@ -322,6 +389,35 @@ class TestMQTTResponderThread(unittest.TestCase):
                     mock_time.sleep.assert_called_with(0.5)
                     # The last, partial batch is drained by _respond, not here.
                     self.assertEqual(list(SUT.inflight.inflight.values()), [message_info])
+
+    def test_publish_records_summarizes_an_empty_response(self):
+        mock_logger = mock.Mock()
+        config, instance_name, binding_name = create_responder_thread_config_dict()
+        data = {
+            'topic': helpers.random_string(),
+            'data_binding': f'{instance_name}/{binding_name}',
+            'properties': None,
+            'start_timestamp': 0,
+        }
+        thread_config = user.mqttreplicate.MQTTResponderConfig(
+            instance_name=instance_name, batch_size=2, batch_sleep=0,
+            log_msg_count=1000, keepalive=60, publish_qos=1)
+
+        with mock.patch('user.mqttreplicate.threading'):
+            with mock.patch('user.mqttreplicate.weewx.manager'):
+                db_manager = mock.Mock()
+                db_manager.genBatchRecords.return_value = []
+                client = mock.Mock()
+                SUT = create_thread(mock_logger, mock.Mock(), mock.Mock(),
+                                    thread_config, config, client)
+                SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
+
+                summary = SUT._publish_records(data)
+
+        self.assertEqual(summary.record_count, 0)
+        self.assertIsNone(summary.first_timestamp)
+        self.assertIsNone(summary.last_timestamp)
+        client.publish.assert_not_called()
 
     def test_drain_inflight_waits_within_the_timeout(self):
         mock_logger = mock.Mock()

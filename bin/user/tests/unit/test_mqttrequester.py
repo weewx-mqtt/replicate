@@ -45,10 +45,13 @@ def patch(module, old, new):
     finally:
         setattr(module, old, original)
 
-def create_message(data_binding, record):
+def create_message(data_binding, record, message_type=None):
     """ Build an MQTT message carrying a replication response. """
+    user_property = [('data_binding', data_binding)]
+    if message_type:
+        user_property.append(('message_type', message_type))
     properties_dict = {
-        'UserProperty': [('data_binding', data_binding)],
+        'UserProperty': user_property,
     }
     properties = namedtuple('properties', properties_dict.keys())(**properties_dict)
 
@@ -419,6 +422,76 @@ class TestMQTTRequester(unittest.TestCase):
 
             SUT.data_queue.put.assert_not_called()
             self.assertIn('has unknown', mocks.logger.return_value.error.call_args[0][1])
+
+    def test_on_message_metadata(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1,
+                    'record_count': 2,
+                    'first_timestamp': 1700000000,
+                    'last_timestamp': 1700000300,
+                    'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.secondary_queue = mock.Mock()
+
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+
+            # Metadata is not a record and must not be queued.
+            SUT.data_queue.put.assert_not_called()
+            SUT.secondary_queue.put.assert_not_called()
+            message = mocks.logger.return_value.info.call_args[0][1]
+            self.assertIn(f'Response metadata for {instance_name}', message)
+            self.assertIn('2 records', message)
+            self.assertIn('final: True', message)
+
+    def test_on_message_empty_metadata(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 0,
+                    'first_timestamp': None, 'last_timestamp': None, 'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+
+            self.assertIn('none to none', mocks.logger.return_value.info.call_args[0][1])
+
+    def test_on_message_unsupported_message_type(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+
+            # A future message type must not be written as an archive record.
+            SUT._on_message(None, create_message(instance_name, {'dateTime': 1},
+                                                 message_type=helpers.random_string()))
+
+            SUT.data_queue.put.assert_not_called()
+            self.assertIn('unsupported message_type',
+                          mocks.logger.return_value.error.call_args[0][1])
+
+    def test_request_records_requests_the_metadata(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT.request_records(instance_name, 1, 'request/topic', 0)
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertIn(('data_binding', instance_name), properties.UserProperty)
+            self.assertIn(('metadata', 'true'), properties.UserProperty)
 
 if __name__ == '__main__':
     helpers.run_tests()

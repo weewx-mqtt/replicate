@@ -28,11 +28,13 @@ class Event:
 class Properties:
     pass
 
-def create_request_message(data_binding, timestamp, *, user_property=True):
+def create_request_message(data_binding, timestamp, *, user_property=True, metadata=False):
     """ Build an MQTT message carrying a replication request. """
     properties_dict = {'ResponseTopic': helpers.random_string()}
     if user_property:
         properties_dict['UserProperty'] = [('data_binding', data_binding)]
+        if metadata:
+            properties_dict['UserProperty'].append(('metadata', 'true'))
     properties = namedtuple('properties', properties_dict.keys())(**properties_dict)
 
     msg_dict = {
@@ -322,6 +324,22 @@ class TestMQTTResponder(unittest.TestCase):
             data = mocks.queue().put.call_args[0][0]
             self.assertEqual(data['start_timestamp'], timestamp)
             self.assertEqual(data['data_binding'], data_binding)
+            # The request options travel with the queued request.
+            self.assertEqual(data['options'], {'data_binding': data_binding})
+
+    def test_on_message_with_options(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service(queue=True, paho=True) as mocks:
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+            mocks.paho.client.Properties.return_value = Properties()
+
+            data_binding = next(iter(SUT.data_bindings))
+            SUT._on_message(None, create_request_message(data_binding, 1, metadata=True))
+
+            data = mocks.queue().put.call_args[0][0]
+            self.assertEqual(data['options']['metadata'], 'true')
 
     def test_on_message_no_user_property(self):
         mock_engine = mock.Mock()

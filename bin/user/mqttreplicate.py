@@ -61,6 +61,13 @@ log_direct = mqttcommon.log_direct
 # The subsection name reserved for the connection options, not a replicating instance.
 TLS_SECTION = 'tls'
 
+# A response message is an archive record unless it carries this property as 'metadata'.
+# Records deliberately omit the property, so an older requester keeps reading them unchanged.
+MESSAGE_TYPE_PROPERTY = 'message_type'
+MESSAGE_TYPE_METADATA = 'metadata'
+# The request property that asks the responder for the metadata messages.
+METADATA_REQUEST_PROPERTY = 'metadata'
+
 def _instance_names(section):
     ''' The replicating instance subsections; 'tls' is reserved for the connection options. '''
     return [name for name in section.sections if name != TLS_SECTION]
@@ -556,6 +563,7 @@ class MQTTResponder(weewx.engine.StdService):
             data = {'topic': response_topic,
                     'start_timestamp': start_timestamp,
                     'data_binding': data_binding,
+                    'options': dict(user_property),
                     'properties': properties}
             self.data_queue.put(data)
             self.logger.debug(None, f'Request with data binding {data_binding}, '
@@ -563,6 +571,20 @@ class MQTTResponder(weewx.engine.StdService):
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Request message failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
+
+@dataclasses.dataclass
+class ResponseSummary:
+    ''' What the records of one response add up to, for the metadata message. '''
+    record_count: int = 0
+    first_timestamp: int = None
+    last_timestamp: int = None
+
+    def add(self, timestamp):
+        ''' Add one sent record. '''
+        self.record_count += 1
+        if self.first_timestamp is None:
+            self.first_timestamp = timestamp
+        self.last_timestamp = timestamp
 
 class MQTTResponderThread(threading.Thread):
     # (thread state) pylint: disable=too-many-instance-attributes
@@ -631,56 +653,88 @@ class MQTTResponderThread(threading.Thread):
         self.logger.info(None, "Responder thread is shut down.")
 
     def _respond(self, data):
-        ''' Respond to one request by publishing its records. '''
+        ''' Respond to one request by publishing its records and the metadata. '''
         self.logger.debug(None, f"In MQTTResponderThread.run request: {data}")
 
-        record_count = self._publish_records(data)
+        summary = self._publish_records(data)
+        if self._metadata_requested(data):
+            self._publish_metadata(data, summary)
 
         self.logger.info(None, f'Responding/publishing topic {data["topic"]} '
                          f'data_binding {data["data_binding"]} '
                          f'qos {self.config.publish_qos} '
                          f'properties {data["properties"]} '
-                         f'with records: {record_count}.')
+                         f'with records: {summary.record_count}.')
         self._flush_inflight(data)
 
     def _publish_records(self, data):
-        ''' Publish the batch of records for one request; return the record count. '''
-        record_count = 0
+        ''' Publish the records for one request; return what was sent. '''
+        summary = ResponseSummary()
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
                           f'properties {data["properties"]}')
         for record in self.data_bindings[data['data_binding']]['dbmanager']\
                 .genBatchRecords(data['start_timestamp']):
-            record_count += 1
+            summary.add(record['dateTime'])
             mqtt_message_info = self._publish_record(data, record)
             if mqtt_message_info is not None:
                 self._track_inflight(mqtt_message_info)
 
-            if record_count % self.config.log_msg_count == 0:
-                self.logger.info(None, f"{record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
+            if summary.record_count % self.config.log_msg_count == 0:
+                self.logger.info(None, f"{summary.record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
                                  "have been published.")
 
-            self._pace_batch(data, record_count)
+            self._pace_batch(data, summary.record_count)
 
-        return record_count
+        return summary
 
     def _publish_record(self, data, record):
         ''' Publish one catchup record; return its message info, or None on a refused publish. '''
         payload = json.dumps(record)
         self.logger.debug(None, f"Responding/publishing on topic {data['topic']}, properties {data['properties']}, payload: {payload}.")
+        return self._publish_payload(data, payload, data['properties'])
+
+    def _publish_metadata(self, data, summary):
+        ''' Publish the metadata message that ends the response. '''
+        metadata = {'chunk': 1,
+                    'record_count': summary.record_count,
+                    'first_timestamp': summary.first_timestamp,
+                    'last_timestamp': summary.last_timestamp,
+                    'final': True,
+                    'has_more': False,
+                    'incomplete': False}
+        payload = json.dumps(metadata)
+        properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
+        properties.UserProperty = [
+            ('data_binding', data['data_binding']),
+            (MESSAGE_TYPE_PROPERTY, MESSAGE_TYPE_METADATA),
+        ]
+        self.logger.debug(None, f"Responding/publishing metadata on topic {data['topic']}, properties {properties}, payload: {payload}.")
+        mqtt_message_info = self._publish_payload(data, payload, properties)
+        if mqtt_message_info is not None:
+            self._track_inflight(mqtt_message_info)
+        return mqtt_message_info
+
+    def _publish_payload(self, data, payload, properties):
+        ''' Publish a payload; return its message info, or None on a refused publish. '''
         mqtt_message_info = self.mqtt_client.publish(data['topic'],
                                                      payload,
                                                      self.config.publish_qos,
                                                      False,
-                                                     properties=data['properties'])
+                                                     properties=properties)
         if mqtt_message_info.rc > 0:
             self.logger.error(None, f"Error {int(mqtt_message_info.rc)}, "
                               f"{paho.mqtt.client.error_string(mqtt_message_info.rc)} "
                               f"responding/publishing on topic {data['topic']}, "
-                              f"properties {data['properties']}, payload: {payload}.")
+                              f"properties {properties}, payload: {payload}.")
             return None
         return mqtt_message_info
+
+    @staticmethod
+    def _metadata_requested(data):
+        ''' Whether the request asked for the metadata messages. '''
+        return to_bool(data.get('options', {}).get(METADATA_REQUEST_PROPERTY, False))
 
     def _pace_batch(self, data, record_count):
         ''' Drain and pace at each batch boundary. '''
@@ -921,12 +975,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 self.logger.error(None, f'Response with topic {msg.topic}, payload: {msg.payload} skipped; has no "UserProperty".')
                 return
 
-            user_property = msg.properties.UserProperty
-            data_binding = None
-            for keyword_value in user_property:
-                if keyword_value[0] == 'data_binding':
-                    data_binding = keyword_value[1]
-                    break
+            user_property = dict(msg.properties.UserProperty)
+            data_binding = user_property.get('data_binding')
+            message_type = user_property.get(MESSAGE_TYPE_PROPERTY)
 
             if not data_binding:
                 self.logger.error(None, f'Response with topic skipped: {msg.topic} payload: {msg.payload}, UserProperty: {user_property} '
@@ -938,6 +989,16 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                   f"has unknown 'data_binding' {data_binding}.")
                 return
 
+            if message_type == MESSAGE_TYPE_METADATA:
+                self._handle_metadata(data_binding, record)
+                return
+
+            if message_type is not None:
+                # A future message type must not be written as an archive record.
+                self.logger.error(None, f'Response with topic {msg.topic}, payload: {msg.payload} '
+                                  f"skipped; has unsupported message_type '{message_type}'.")
+                return
+
             if self.data_bindings[data_binding]['type'] == 'main':
                 # For all records from the 'main' db, create an archive_record
                 self.data_queue.put((record['dateTime'], record))
@@ -946,6 +1007,19 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
+
+    def _handle_metadata(self, data_binding, metadata):
+        ''' Log the metadata that ends a 'catchup' response. '''
+        self.logger.info(None, f"Response metadata for {data_binding}: "
+                         f"{metadata.get('record_count')} records, "
+                         f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
+                         f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
+                         f"final: {metadata.get('final')}.")
+
+    @staticmethod
+    def _format_timestamp(timestamp):
+        ''' Render a metadata timestamp, or 'none' when there is not one. '''
+        return 'none' if timestamp is None else weeutil.weeutil.timestamp_to_string(timestamp)
 
     def _write_secondary_records(self):
         ''' Write the queued secondary records; only the driver thread may call this. '''
@@ -1045,7 +1119,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.ResponseTopic = self.response_topic
         properties.UserProperty = [
-            ('data_binding', data_binding_name)
+            ('data_binding', data_binding_name),
+            (METADATA_REQUEST_PROPERTY, 'true'),
         ]
 
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")
