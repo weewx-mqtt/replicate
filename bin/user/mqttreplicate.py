@@ -1039,9 +1039,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # and the backlog then lands in the broker's queue, where records are dropped.
         self.message_queue = queue.Queue()
 
-        # The 'catchup' requests whose final metadata has not arrived yet. request_records()
-        # records one before publishing, so the final metadata always has one to clear.
+        # The 'catchups' still running, one entry per catchup rather than per response: a
+        # windowed catchup stays pending across its windows. request_records() records one
+        # before publishing, so a final metadata always has one to clear.
         self.pending_catchup = {}
+        # The start of the next window for a binding whose last response reported more records.
+        self.catchup_continuation = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1214,7 +1217,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if self.data_bindings[data_binding]['type'] == 'main':
             self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
         if to_bool(metadata.get('final', False)):
-            self._clear_pending_catchup(data_binding)
+            self._finish_or_continue(data_binding, metadata)
         if to_bool(metadata.get('incomplete', False)):
             self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
                               f"{metadata.get('error')}.")
@@ -1222,8 +1225,40 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             self.logger.info(None, f"The responder has more records for {data_binding}; "
                              'the next startup continues from the newest record received.')
 
+    def _finish_or_continue(self, data_binding, metadata):
+        ''' End the catchup, or remember where the next window starts.
+
+        A windowed catchup keeps its pending entry: it is not finished until a response reports
+        that nothing is left, otherwise the completion sentinel would release the startup wait
+        after the first window. '''
+        if not to_bool(metadata.get('has_more', False)):
+            self._clear_pending_catchup(data_binding)
+            return
+
+        next_start = self._next_window_start(data_binding, metadata.get('last_timestamp'))
+        if next_start is None:
+            self._clear_pending_catchup(data_binding)
+            return
+        self.catchup_continuation[data_binding] = next_start
+
+    def _next_window_start(self, data_binding, last_timestamp):
+        ''' The start of the window after this one, or None when it cannot be worked out.
+
+        The responder sent records, so it must have said which one was last; without that a
+        continuation would restart from a guess. '''
+        try:
+            last = to_int(last_timestamp)
+        except (TypeError, ValueError):
+            last = None
+        if last is None:
+            self.logger.error(None, f"The responder reported more records for {data_binding} "
+                              f"but the last timestamp is unusable: {last_timestamp}.")
+            return None
+        return last + 1
+
     def _clear_pending_catchup(self, data_binding):
-        ''' Clear one outstanding 'catchup' request when its final metadata arrives. '''
+        ''' Clear one outstanding 'catchup' when its last response has no more records. '''
+        self.catchup_continuation.pop(data_binding, None)
         if data_binding not in self.pending_catchup:
             return
         remaining = self.pending_catchup[data_binding] - 1
@@ -1245,7 +1280,13 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     @staticmethod
     def _format_timestamp(timestamp):
         ''' Render a metadata timestamp, or 'none' when there is not one. '''
-        return 'none' if timestamp is None else weeutil.weeutil.timestamp_to_string(timestamp)
+        if timestamp is None:
+            return 'none'
+        try:
+            return weeutil.weeutil.timestamp_to_string(timestamp)
+        except (TypeError, ValueError, OverflowError):
+            # A malformed metadata message must still be logged and then rejected.
+            return str(timestamp)
 
     def _on_subscribe(self, _userdata, mid):
         if mid == self.response_topic_mid:

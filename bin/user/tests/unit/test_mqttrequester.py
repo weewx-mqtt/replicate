@@ -679,6 +679,44 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIn(('chunk', '25'), properties.UserProperty)
             self.assertIn(('timestamps', 'true'), properties.UserProperty)
 
+    def test_on_message_metadata_keeps_the_catchup_open(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 1700000000, 'final': True, 'has_more': True}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            # The catchup is still running, so the startup wait must not be released.
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+            self.assertEqual(SUT.catchup_continuation, {instance_name: 1700000001})
+            self.assertTrue(SUT.data_queue.empty())
+
+    def test_on_message_metadata_with_more_but_no_timestamp_ends_the_catchup(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 'not a timestamp', 'final': True, 'has_more': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            # Without a usable timestamp there is no next window, so the catchup ends.
+            self.assertEqual(SUT.pending_catchup, {})
+            self.assertEqual(SUT.catchup_continuation, {})
+            self.assertIs(SUT.data_queue.get_nowait(), user.mqttreplicate.CATCHUP_COMPLETE)
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('last timestamp is unusable' in message for message in messages))
+
     def test_on_message_metadata_logs_an_incomplete_response(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
