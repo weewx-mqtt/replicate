@@ -634,24 +634,27 @@ class TestMQTTRequester(unittest.TestCase):
 
             self.assertEqual(SUT.config.limit, 0)
             self.assertIsNone(SUT.config.end_timestamp)
+            self.assertEqual(SUT.config.chunk, 0)
             self.assertNotIn('limit', names)
             self.assertNotIn('end_timestamp', names)
+            self.assertNotIn('chunk', names)
 
     def test_catchup_options_are_parsed(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(
-            requester_overrides={'limit': 100, 'end_timestamp': 1700000000})
+            requester_overrides={'limit': 100, 'end_timestamp': 1700000000, 'chunk': 50})
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
 
             self.assertEqual(SUT.config.limit, 100)
             self.assertEqual(SUT.config.end_timestamp, 1700000000)
+            self.assertEqual(SUT.config.chunk, 50)
 
     def test_blank_catchup_options_are_unset(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(
-            requester_overrides={'limit': '', 'end_timestamp': ''})
+            requester_overrides={'limit': '', 'end_timestamp': '', 'chunk': ''})
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
@@ -659,6 +662,7 @@ class TestMQTTRequester(unittest.TestCase):
             # An option left blank in the config is the same as not setting it.
             self.assertEqual(SUT.config.limit, 0)
             self.assertIsNone(SUT.config.end_timestamp)
+            self.assertEqual(SUT.config.chunk, 0)
 
     def test_request_records_sends_the_catchup_options(self):
         mock_engine = mock.Mock()
@@ -668,6 +672,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.config.limit = 100
             SUT.config.end_timestamp = 1700000000
+            SUT.config.chunk = 25
             SUT.mqtt_client.publish.reset_mock()
 
             SUT.request_records(instance_name, 1, 'request/topic', 0)
@@ -676,6 +681,7 @@ class TestMQTTRequester(unittest.TestCase):
             # Both are sent; the responder decides that the end timestamp wins.
             self.assertIn(('limit', '100'), properties.UserProperty)
             self.assertIn(('end_timestamp', '1700000000'), properties.UserProperty)
+            self.assertIn(('chunk', '25'), properties.UserProperty)
 
     def test_on_message_metadata_logs_more_records(self):
         mock_engine = mock.Mock()

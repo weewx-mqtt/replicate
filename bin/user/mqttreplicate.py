@@ -580,18 +580,33 @@ class MQTTResponder(weewx.engine.StdService):
 
 @dataclasses.dataclass
 class ResponseSummary:
-    ''' What the records of one response add up to, for the metadata message. '''
+    ''' What one response has published, and the chunk the next metadata message covers. '''
+    chunk_size: int = 0
+    chunk: int = 1
     record_count: int = 0
     first_timestamp: int = None
     last_timestamp: int = None
+    total_count: int = 0
     has_more: bool = False
 
     def add(self, timestamp):
         ''' Add one sent record. '''
         self.record_count += 1
+        self.total_count += 1
         if self.first_timestamp is None:
             self.first_timestamp = timestamp
         self.last_timestamp = timestamp
+
+    def chunk_full(self):
+        ''' Whether the current chunk holds every record it may report. '''
+        return bool(self.chunk_size) and self.record_count >= self.chunk_size
+
+    def start_chunk(self):
+        ''' Start the next chunk once the current one has been reported. '''
+        self.chunk += 1
+        self.record_count = 0
+        self.first_timestamp = None
+        self.last_timestamp = None
 
 class MQTTResponderThread(threading.Thread):
     # (thread state) pylint: disable=too-many-instance-attributes
@@ -665,31 +680,43 @@ class MQTTResponderThread(threading.Thread):
 
         summary = self._publish_records(data)
         if self._metadata_requested(data):
-            self._publish_metadata(data, summary)
+            self._publish_metadata(data, summary, final=True)
 
         self.logger.info(None, f'Responding/publishing topic {data["topic"]} '
                          f'data_binding {data["data_binding"]} '
                          f'qos {self.config.publish_qos} '
                          f'properties {data["properties"]} '
-                         f'with records: {summary.record_count}.')
+                         f'with records: {summary.total_count}.')
         self._flush_inflight(data)
 
     def _publish_records(self, data):
         ''' Publish the records for one request; return what was sent. '''
-        summary = ResponseSummary()
+        summary = ResponseSummary(chunk_size=self._request_chunk(data))
+        publish_metadata = self._metadata_requested(data)
         end_timestamp = self._request_count(data, 'end_timestamp')
         limit = self._response_limit(data, end_timestamp)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
                           f'properties {data["properties"]} '
-                          f'end_timestamp {end_timestamp} limit {limit}')
-        for record in self.data_bindings[data['data_binding']]['dbmanager']\
-                .genBatchRecords(data['start_timestamp'], end_timestamp):
+                          f'end_timestamp {end_timestamp} limit {limit} chunk {summary.chunk_size}')
+
+        records = iter(self.data_bindings[data['data_binding']]['dbmanager']
+                       .genBatchRecords(data['start_timestamp'], end_timestamp))
+        record = next(records, None)
+        while record is not None:
+            self._publish_one(data, record, summary)
+            # One record ahead, so the last chunk is reported as the final metadata,
+            # never as a checkpoint followed by an empty end.
+            record = next(records, None)
+            if record is None:
+                break
             if self._response_limit_reached(summary, limit):
                 summary.has_more = True
                 break
-            self._publish_one(data, record, summary)
+            if publish_metadata and summary.chunk_full():
+                self._publish_metadata(data, summary, final=False)
+                summary.start_chunk()
 
         return summary
 
@@ -698,7 +725,7 @@ class MQTTResponderThread(threading.Thread):
         ''' Whether the response has sent every record it was asked for.
 
         The record is already in hand, so a stop here means the responder has more to send. '''
-        return bool(limit) and summary.record_count >= limit
+        return bool(limit) and summary.total_count >= limit
 
     def _publish_one(self, data, record, summary):
         ''' Publish one record, track it, log the progress and pace the batch. '''
@@ -707,11 +734,18 @@ class MQTTResponderThread(threading.Thread):
         if mqtt_message_info is not None:
             self._track_inflight(mqtt_message_info)
 
-        if summary.record_count % self.config.log_msg_count == 0:
-            self.logger.info(None, f"{summary.record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
+        if summary.total_count % self.config.log_msg_count == 0:
+            self.logger.info(None, f"{summary.total_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
                              "have been published.")
 
-        self._pace_batch(data, summary.record_count)
+        self._pace_batch(data, summary.total_count)
+
+    def _request_chunk(self, data):
+        ''' How often to report progress: the request's chunk, never finer than one batch. '''
+        chunk = self._request_count(data, 'chunk') or 0
+        if not chunk:
+            return 0
+        return max(chunk, self.config.batch_size or 1)
 
     def _response_limit(self, data, end_timestamp):
         ''' The records to send: the request's limit, capped by the responder's max_limit.
@@ -745,14 +779,14 @@ class MQTTResponderThread(threading.Thread):
         self.logger.debug(None, f"Responding/publishing on topic {data['topic']}, properties {data['properties']}, payload: {payload}.")
         return self._publish_payload(data, payload, data['properties'])
 
-    def _publish_metadata(self, data, summary):
-        ''' Publish the metadata message that ends the response. '''
-        metadata = {'chunk': 1,
+    def _publish_metadata(self, data, summary, final):
+        ''' Publish a metadata message for the records the summary currently covers. '''
+        metadata = {'chunk': summary.chunk,
                     'record_count': summary.record_count,
                     'first_timestamp': summary.first_timestamp,
                     'last_timestamp': summary.last_timestamp,
-                    'final': True,
-                    'has_more': summary.has_more,
+                    'final': final,
+                    'has_more': summary.has_more if final else False,
                     'incomplete': False}
         payload = json.dumps(metadata)
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
@@ -841,6 +875,7 @@ class MQTTRequesterConfig:
     archive_wait_before_retry: float = None
     limit: int = None
     end_timestamp: int = None
+    chunk: int = None
     subscribe_qos: int = None
     publish_qos: int = None
     archive_topic: str = None
@@ -880,6 +915,7 @@ def parse_requester_config(config_dict, logger):
         archive_wait_before_retry=float(stn_dict.get('archive_wait_before_retry', 10)),
         limit=to_int(stn_dict.get('limit', 0) or 0) or 0,
         end_timestamp=to_int(stn_dict.get('end_timestamp')) if stn_dict.get('end_timestamp') else None,
+        chunk=to_int(stn_dict.get('chunk', 0) or 0) or 0,
         subscribe_qos=to_int(stn_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(stn_dict.get('publish_qos', 1)),
         archive_topic=stn_dict.get('archive_topic', ARCHIVE_TOPIC),
@@ -1248,6 +1284,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             options.append(('end_timestamp', str(self.config.end_timestamp)))
         if self.config.limit:
             options.append(('limit', str(self.config.limit)))
+        if self.config.chunk:
+            options.append(('chunk', str(self.config.chunk)))
         return options
 
     def request_records(self, data_binding_name, qos, topic, last_ts):

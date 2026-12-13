@@ -55,6 +55,36 @@ def publish_records(options, records, *, max_limit=0, batch_size=2):
     return summary, db_manager, client, logger
 
 
+def respond(options, records, *, max_limit=0, batch_size=2):
+    """ Run one response end to end and return its metadata payloads. """
+    config, instance_name, binding_name = create_responder_thread_config_dict()
+    data = {
+        'topic': helpers.random_string(),
+        'data_binding': f'{instance_name}/{binding_name}',
+        'properties': helpers.random_string(),
+        'start_timestamp': 0,
+        'options': options,
+    }
+    thread_config = user.mqttreplicate.MQTTResponderConfig(
+        instance_name=instance_name, batch_size=batch_size, batch_sleep=0,
+        log_msg_count=1000, keepalive=60, publish_qos=1, max_limit=max_limit)
+
+    with mock.patch('user.mqttreplicate.threading'):
+        with mock.patch('user.mqttreplicate.weewx.manager'):
+            db_manager = mock.Mock()
+            db_manager.genBatchRecords.return_value = records
+            client = mock.Mock()
+            client.publish.return_value = mock.Mock(rc=0, mid=1)
+            SUT = create_thread(mock.Mock(), mock.Mock(), mock.Mock(),
+                                thread_config, config, client)
+            SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
+
+            SUT._respond(data)
+
+    payloads = [json.loads(call[0][1]) for call in client.publish.call_args_list]
+    return [payload for payload in payloads if 'final' in payload], client
+
+
 class TestMQTTResponderThread(unittest.TestCase):
     def test_init(self):
         mock_logger = mock.Mock()
@@ -192,42 +222,47 @@ class TestMQTTResponderThread(unittest.TestCase):
                                  data['properties'])
 
     def test_respond_metadata_reports_a_truncated_response(self):
-        mock_logger = mock.Mock()
-        config, instance_name, binding_name = create_responder_thread_config_dict()
-        records = [{'dateTime': index} for index in range(3)]
+        metadata, client = respond({'metadata': 'true', 'limit': '2'},
+                                   [{'dateTime': index} for index in range(3)])
 
-        with mock.patch('user.mqttreplicate.threading'):
-            with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
-                mock_db_manager = mock.Mock()
-                mock_manager.open_manager.return_value = mock_db_manager
-                mock_db_manager.genBatchRecords.return_value = records
+        # Two records, then the metadata saying more are waiting.
+        self.assertEqual(client.publish.call_count, 3)
+        self.assertEqual(metadata[0]['record_count'], 2)
+        self.assertEqual(metadata[0]['last_timestamp'], 1)
+        self.assertTrue(metadata[0]['has_more'])
+        self.assertTrue(metadata[0]['final'])
 
-                data = {
-                    'topic': helpers.random_string(),
-                    'data_binding': f'{instance_name}/{binding_name}',
-                    'properties': helpers.random_string(),
-                    'start_timestamp': helpers.random_string(),
-                    'options': {'metadata': 'true', 'limit': '2'},
-                }
-                mock_mqtt_client = mock.Mock()
-                mock_mqtt_client.publish.return_value = mock.Mock(rc=0)
+    def test_respond_sends_a_checkpoint_every_chunk(self):
+        metadata, client = respond({'metadata': 'true', 'chunk': '2'},
+                                   [{'dateTime': index} for index in range(5)])
 
-                thread_config = user.mqttreplicate.MQTTResponderConfig(
-                    instance_name=instance_name, log_msg_count=1000,
-                    batch_size=200, batch_sleep=0.1, keepalive=60, publish_qos=1)
-                SUT = create_thread(mock_logger, mock.Mock(), mock.Mock(),
-                                    thread_config, config, mock_mqtt_client)
-                SUT.data_bindings[data['data_binding']]['dbmanager'] = mock_db_manager
+        # Five records, two checkpoints, and the final message.
+        self.assertEqual(client.publish.call_count, 8)
+        self.assertEqual([(m['chunk'], m['record_count'], m['final'], m['has_more'])
+                          for m in metadata],
+                         [(1, 2, False, False), (2, 2, False, False), (3, 1, True, False)])
 
-                SUT._respond(data)
+    def test_respond_raises_a_small_chunk_to_the_batch_size(self):
+        metadata, _ = respond({'metadata': 'true', 'chunk': '1'},
+                              [{'dateTime': index} for index in range(7)], batch_size=3)
 
-                # Two records, then the metadata saying more are waiting.
-                self.assertEqual(mock_mqtt_client.publish.call_count, 3)
-                metadata = json.loads(mock_mqtt_client.publish.call_args_list[2][0][1])
-                self.assertEqual(metadata['record_count'], 2)
-                self.assertEqual(metadata['last_timestamp'], 1)
-                self.assertTrue(metadata['has_more'])
-                self.assertTrue(metadata['final'])
+        self.assertEqual([(m['chunk'], m['record_count'], m['final']) for m in metadata],
+                         [(1, 3, False), (2, 3, False), (3, 1, True)])
+
+    def test_respond_does_not_send_an_empty_final_metadata(self):
+        metadata, _ = respond({'metadata': 'true', 'chunk': '2'},
+                              [{'dateTime': index} for index in range(4)])
+
+        # The last chunk is reported as final, not as a checkpoint plus an empty end.
+        self.assertEqual([(m['chunk'], m['record_count'], m['final']) for m in metadata],
+                         [(1, 2, False), (2, 2, True)])
+
+    def test_respond_sends_no_checkpoints_without_the_metadata_request(self):
+        metadata, client = respond({'chunk': '2'},
+                                   [{'dateTime': index} for index in range(5)])
+
+        self.assertEqual(client.publish.call_count, 5)
+        self.assertEqual(metadata, [])
 
     def test_metadata_requested_reads_the_request_option(self):
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested({}))
