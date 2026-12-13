@@ -114,7 +114,9 @@ The default value is 50.
 ### wait_for_inflight
 
 At shutdown, the responder thread waits up to this many seconds for paho to confirm any
-remaining publishes before the network loop is stopped. The default value is 2 seconds.
+remaining publishes before the network loop is stopped.
+The same wait covers messages paho has queued but not yet written to the socket, which is what a
+QoS of 0 leaves behind. The default value is 2 seconds.
 
 ### max_responder_threads
 

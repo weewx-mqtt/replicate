@@ -208,6 +208,8 @@ class TestMQTTResponder(unittest.TestCase):
             # The pool threads stop before the client goes away.
             for thread in SUT.threads:
                 thread.join.assert_called_once_with(3)
+            # paho's socket queue is flushed before the disconnect.
+            mocks.client.wait_for_pending_writes.assert_called_once_with(SUT.config.wait_for_inflight)
             mocks.client.disconnect.assert_called_once_with()
             mocks.client.loop_stop.assert_called_once_with()
             mocks.logger.return_value.info.assert_any_call(None, 'Shutting down.')
@@ -218,6 +220,21 @@ class TestMQTTResponder(unittest.TestCase):
             # The completion is logged directly, because the logger thread has stopped by then.
             mocks.log_direct.assert_called_once_with('MQTTResponder', 'INFO',
                                                      "MQTTResponder is shut down.")
+
+    def test_shutDown_reports_unwritten_messages(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service(queue=True) as mocks:
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+            for thread in SUT.threads:
+                thread.is_alive.return_value = False
+            mocks.client.wait_for_pending_writes.return_value = False
+
+            SUT.shutDown()
+
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('written before disconnecting' in message for message in messages))
 
     def test_new_archive_record(self):
         mock_engine = mock.Mock()

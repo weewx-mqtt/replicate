@@ -165,6 +165,9 @@ class TestMQTTRequester(unittest.TestCase):
 
             SUT.mqtt_client.disconnect.assert_called_once_with()
             SUT.mqtt_client.loop_stop.assert_called_once_with()
+            # The loop is only stopped after paho has written what it had queued.
+            SUT.mqtt_client.wait_for_pending_writes.assert_called_once_with(
+                user.mqttreplicate.SHUTDOWN_WRITE_TIMEOUT)
             # Records that arrived before the loop stopped are written, then the manager closes.
             mock_db_manager.addRecord.assert_called_once_with(record)
             mock_db_manager.close.assert_called_once_with()

@@ -68,6 +68,9 @@ MESSAGE_TYPE_METADATA = 'metadata'
 # The request property that asks the responder for the metadata messages.
 METADATA_REQUEST_PROPERTY = 'metadata'
 
+# How long the requester waits for paho to write its queued requests at shutdown.
+SHUTDOWN_WRITE_TIMEOUT = 2
+
 # Queued when the last 'catchup' request completes, so the driver thread wakes instead of
 # waiting out the retry timeout. The infinite timestamp sorts it after every record.
 CATCHUP_COMPLETE = (float('inf'), None)
@@ -273,6 +276,19 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
         ''' Stop paho's network loop thread. '''
         return self.client.loop_stop()
 
+    def wait_for_pending_writes(self, timeout):
+        ''' Wait for paho to write its queued packets; True when none are left.
+
+        A QoS 0 publish is confirmed as soon as it is queued, so a confirmed publish says
+        nothing about whether the network thread has written it. want_write() is paho's own
+        check for data still waiting to be written. '''
+        deadline = time.time() + timeout
+        while self.client.want_write():
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
     def publish(self, topic, data, qos, retain, properties=None):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ''' Publish a MQTT message. '''
         return self.client.publish(topic, data, qos, retain, properties)
@@ -470,6 +486,8 @@ class MQTTResponder(weewx.engine.StdService):
 
         # Disconnect before stopping the loop, so the DISCONNECT packet gets sent.
         self.logger.info(None, 'Shutting down the loop.')
+        if not self.mqtt_client.wait_for_pending_writes(self.config.wait_for_inflight):
+            self.logger.error(None, 'Not every queued message was written before disconnecting.')
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
 
@@ -1305,6 +1323,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         """Run when an engine shutdown is requested."""
         self.logger.info(None, "Shutting down.")
         self.logger.info(None, "Shutting down the loop.")
+        if not self.mqtt_client.wait_for_pending_writes(SHUTDOWN_WRITE_TIMEOUT):
+            self.logger.error(None, "Not every queued message was written before disconnecting.")
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
         # No callback can enqueue now; process what arrived while shutting down.

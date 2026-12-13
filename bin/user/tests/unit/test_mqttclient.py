@@ -148,6 +148,36 @@ class TestMQTTClient(unittest.TestCase):
         # A registered handler still receives the normalized result code.
         SUT.on_disconnect.assert_called_once_with('userdata', 7)
 
+    def test_pending_writes_are_quiet_immediately(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.return_value = False
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            self.assertTrue(SUT.wait_for_pending_writes(2))
+
+        mock_time.sleep.assert_not_called()
+
+    def test_pending_writes_wait_for_the_queue_to_empty(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.side_effect = [True, True, False]
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            mock_time.time.return_value = 100
+            self.assertTrue(SUT.wait_for_pending_writes(2))
+
+        self.assertEqual(mock_time.sleep.call_count, 2)
+
+    def test_pending_writes_give_up_at_the_deadline(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.return_value = True
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            # The first check is already past the deadline.
+            mock_time.time.side_effect = [100, 200]
+            self.assertFalse(SUT.wait_for_pending_writes(2))
+
+        mock_time.sleep.assert_not_called()
+
 
 if __name__ == '__main__':
     helpers.run_tests()
