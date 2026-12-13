@@ -68,6 +68,9 @@ MESSAGE_TYPE_METADATA = 'metadata'
 # The request property that asks the responder for the metadata messages.
 METADATA_REQUEST_PROPERTY = 'metadata'
 
+# How many times a refused publish is retried before the response is abandoned.
+PUBLISH_ATTEMPTS = 3
+
 # How long the requester waits for paho to write its queued requests at shutdown.
 SHUTDOWN_WRITE_TIMEOUT = 2
 
@@ -615,6 +618,8 @@ class ResponseSummary:
     last_timestamp: int = None
     total_count: int = 0
     has_more: bool = False
+    incomplete: bool = False
+    error: str = None
     timestamps: list = dataclasses.field(default_factory=list)
 
     def add(self, timestamp):
@@ -736,7 +741,8 @@ class MQTTResponderThread(threading.Thread):
                        .genBatchRecords(data['start_timestamp'], end_timestamp))
         record = next(records, None)
         while record is not None:
-            self._publish_one(data, record, summary)
+            if not self._publish_one(data, record, summary):
+                break
             # One record ahead, so the last chunk is reported as the final metadata,
             # never as a checkpoint followed by an empty end.
             record = next(records, None)
@@ -759,17 +765,25 @@ class MQTTResponderThread(threading.Thread):
         return bool(limit) and summary.total_count >= limit
 
     def _publish_one(self, data, record, summary):
-        ''' Publish one record, track it, log the progress and pace the batch. '''
-        summary.add(record['dateTime'])
+        ''' Publish one record, track it, log the progress and pace the batch.
+
+        Returns False when the response cannot continue: a record that paho refuses after the
+        retries must not be dropped silently. '''
         mqtt_message_info = self._publish_record(data, record)
-        if mqtt_message_info is not None:
-            self._track_inflight(mqtt_message_info)
+        if mqtt_message_info is None:
+            summary.incomplete = True
+            summary.error = f'publish refused after {PUBLISH_ATTEMPTS} attempts'
+            return False
+
+        summary.add(record['dateTime'])
+        self._track_inflight(mqtt_message_info)
 
         if summary.total_count % self.config.log_msg_count == 0:
             self.logger.info(None, f"{summary.total_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
                              "have been published.")
 
         self._pace_batch(data, summary.total_count)
+        return True
 
     def _request_chunk(self, data):
         ''' How often to report progress: the request's chunk, never finer than one batch. '''
@@ -805,10 +819,19 @@ class MQTTResponderThread(threading.Thread):
         return count
 
     def _publish_record(self, data, record):
-        ''' Publish one catchup record; return its message info, or None on a refused publish. '''
+        ''' Publish one catchup record, retrying a refused publish; None when it keeps failing.
+
+        paho refuses a publish when its own queue is full or the client is not connected.
+        Draining what is already in flight makes room, so the record is retried rather than
+        dropped. '''
         payload = json.dumps(record)
         self.logger.debug(None, f"Responding/publishing on topic {data['topic']}, properties {data['properties']}, payload: {payload}.")
-        return self._publish_payload(data, payload, data['properties'])
+        for _attempt in range(PUBLISH_ATTEMPTS):
+            mqtt_message_info = self._publish_payload(data, payload, data['properties'])
+            if mqtt_message_info.rc == 0:
+                return mqtt_message_info
+            self._flush_inflight(data)
+        return None
 
     def _publish_metadata(self, data, summary, final):
         ''' Publish a metadata message for the records the summary currently covers. '''
@@ -821,7 +844,7 @@ class MQTTResponderThread(threading.Thread):
         ]
         self.logger.debug(None, f"Responding/publishing metadata on topic {data['topic']}, properties {properties}, payload: {payload}.")
         mqtt_message_info = self._publish_payload(data, payload, properties)
-        if mqtt_message_info is not None:
+        if mqtt_message_info.rc == 0:
             self._track_inflight(mqtt_message_info)
         return mqtt_message_info
 
@@ -833,7 +856,9 @@ class MQTTResponderThread(threading.Thread):
                     'last_timestamp': summary.last_timestamp,
                     'final': final,
                     'has_more': summary.has_more if final else False,
-                    'incomplete': False}
+                    'incomplete': summary.incomplete}
+        if summary.error:
+            metadata['error'] = summary.error
         if self._timestamps_requested(data):
             metadata['timestamps'] = summary.timestamps
         return metadata
@@ -844,7 +869,7 @@ class MQTTResponderThread(threading.Thread):
         return to_bool(data.get('options', {}).get('timestamps', False))
 
     def _publish_payload(self, data, payload, properties):
-        ''' Publish a payload; return its message info, or None on a refused publish. '''
+        ''' Publish a payload; the returned message info carries paho's result code. '''
         mqtt_message_info = self.mqtt_client.publish(data['topic'],
                                                      payload,
                                                      self.config.publish_qos,
@@ -855,7 +880,6 @@ class MQTTResponderThread(threading.Thread):
                               f"{paho.mqtt.client.error_string(mqtt_message_info.rc)} "
                               f"responding/publishing on topic {data['topic']}, "
                               f"properties {properties}, payload: {payload}.")
-            return None
         return mqtt_message_info
 
     @staticmethod
@@ -1186,12 +1210,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{record_count} records, "
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
                          f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
-                         f"final: {to_bool(metadata.get('final'))}.")
+                         f"final: {to_bool(metadata.get('final', False))}.")
         if self.data_bindings[data_binding]['type'] == 'main':
             self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
-        if to_bool(metadata.get('final')):
+        if to_bool(metadata.get('final', False)):
             self._clear_pending_catchup(data_binding)
-        if to_bool(metadata.get('has_more')):
+        if to_bool(metadata.get('incomplete', False)):
+            self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
+                              f"{metadata.get('error')}.")
+        if to_bool(metadata.get('has_more', False)):
             self.logger.info(None, f"The responder has more records for {data_binding}; "
                              'the next startup continues from the newest record received.')
 

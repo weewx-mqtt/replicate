@@ -228,9 +228,9 @@ An incomplete response, after the responder retried the refused publish:
   "first_timestamp": 1700100000,
   "last_timestamp": 1700140900,
   "final": true,
-  "has_more": true,
+  "has_more": false,
   "incomplete": true,
-  "error": "publish refused after 3 attempts: MQTT_ERR_QUEUE_SIZE"
+  "error": "publish refused after 3 attempts"
 }
 ```
 

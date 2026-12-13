@@ -55,7 +55,7 @@ def publish_records(options, records, *, max_limit=0, batch_size=2):
     return summary, db_manager, client, logger
 
 
-def respond(options, records, *, max_limit=0, batch_size=2):
+def respond(options, records, *, max_limit=0, batch_size=2, publish_results=None):
     """ Run one response end to end and return its metadata payloads. """
     config, instance_name, binding_name = create_responder_thread_config_dict()
     data = {
@@ -74,7 +74,10 @@ def respond(options, records, *, max_limit=0, batch_size=2):
             db_manager = mock.Mock()
             db_manager.genBatchRecords.return_value = records
             client = mock.Mock()
-            client.publish.return_value = mock.Mock(rc=0, mid=1)
+            if publish_results is None:
+                client.publish.return_value = mock.Mock(rc=0, mid=1)
+            else:
+                client.publish.side_effect = publish_results
             SUT = create_thread(mock.Mock(), mock.Mock(), mock.Mock(),
                                 thread_config, config, client)
             SUT.data_bindings[data['data_binding']]['dbmanager'] = db_manager
@@ -274,6 +277,66 @@ class TestMQTTResponderThread(unittest.TestCase):
         metadata, _ = respond({'metadata': 'true'}, [{'dateTime': index} for index in range(2)])
 
         self.assertNotIn('timestamps', metadata[0])
+
+    def test_respond_retries_a_refused_publish(self):
+        metadata, client = respond({'metadata': 'true'}, [{'dateTime': 1}],
+                                   publish_results=[mock.Mock(rc=4),
+                                                    mock.Mock(rc=0),
+                                                    mock.Mock(rc=0)])
+
+        # The record was refused once, retried, then the response was ended.
+        self.assertEqual(client.publish.call_count, 3)
+        self.assertEqual(metadata[0]['record_count'], 1)
+        self.assertFalse(metadata[0]['incomplete'])
+
+    def test_respond_reports_a_response_it_could_not_publish(self):
+        attempts = user.mqttreplicate.PUBLISH_ATTEMPTS
+        publish_results = [mock.Mock(rc=4)] * attempts + [mock.Mock(rc=0)]
+        metadata, client = respond({'metadata': 'true'},
+                                   [{'dateTime': 1}, {'dateTime': 2}],
+                                   publish_results=publish_results)
+
+        # One record attempted every allowed time, then the metadata that says why.
+        self.assertEqual(client.publish.call_count, attempts + 1)
+        self.assertEqual(metadata[0]['record_count'], 0)
+        self.assertTrue(metadata[0]['incomplete'])
+        self.assertEqual(metadata[0]['error'], f'publish refused after {attempts} attempts')
+
+    def test_run_does_not_stop_the_thread_for_an_incomplete_response(self):
+        mock_logger = mock.Mock()
+        config, instance_name, binding_name = create_responder_thread_config_dict()
+
+        with mock.patch('user.mqttreplicate.threading'):
+            with mock.patch('user.mqttreplicate.weewx.manager') as mock_manager:
+                mock_db_manager = mock.Mock()
+                mock_manager.open_manager.return_value = mock_db_manager
+                mock_db_manager.genBatchRecords.return_value = [{'dateTime': 1}]
+
+                data = {
+                    'topic': helpers.random_string(),
+                    'data_binding': f'{instance_name}/{binding_name}',
+                    'properties': helpers.random_string(),
+                    'start_timestamp': 0,
+                    'options': {'metadata': 'true'},
+                }
+                mock_data_queue = mock.Mock()
+                mock_data_queue.get.side_effect = [data, None]
+
+                mock_mqtt_client = mock.Mock()
+                mock_mqtt_client.publish.side_effect = (
+                    [mock.Mock(rc=4)] * user.mqttreplicate.PUBLISH_ATTEMPTS + [mock.Mock(rc=0)])
+
+                mock_thread_error = mock.Mock()
+                thread_config = user.mqttreplicate.MQTTResponderConfig(
+                    instance_name=instance_name, batch_size=200, batch_sleep=0,
+                    log_msg_count=1000, keepalive=60, publish_qos=1)
+                SUT = create_thread(mock_logger, mock_thread_error, mock_data_queue,
+                                    thread_config, config, mock_mqtt_client)
+
+                SUT.run()
+
+                # An incomplete response is reported, not treated as a thread failure.
+                mock_thread_error.set.assert_not_called()
 
     def test_metadata_requested_reads_the_request_option(self):
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested({}))
