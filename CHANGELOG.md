@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The responder ends a 'catchup' response with a metadata message (UserProperty
+  `message_type = metadata`) carrying the record count, first and last timestamps and whether the
+  response is final. The requester ends the startup 'catchup' when that message arrives instead of
+  waiting out `startup_max_tries * startup_wait_before_retry`, and logs when the responder reports
+  that it could not publish the whole response. Metadata is sent only when the requester asks for
+  it, so a previous requester keeps working unchanged against a new responder.
+- The requester can bound a 'catchup' with `limit` (records) and `end_timestamp`, and ask for
+  progress with `chunk` (a metadata message every N records, raised to the responder's
+  `batch_size`) and `metadata_timestamps` (the sent timestamps). The responder caps a response with
+  `max_limit` and reports `has_more` when it stopped early. Both are also available to the
+  standalone requester as `--limit`, `--end-timestamp`, `--chunk` and `--metadata-timestamps`.
+- The requester parses the responses on the WeeWX driver thread instead of paho's network thread,
+  so a large 'catchup' no longer keeps the network thread from reading the socket, and the broker's
+  per-client queue is drained at socket speed.
+- The responder bounds the records it hands to paho with `inflight_limit` (default 50, `0` means no
+  limit) and retries a refused publish instead of dropping the record. A response that still cannot
+  be published in full is reported in its metadata. paho's queued writes are flushed before the
+  disconnect, which is what a QoS of 0 leaves behind. A `publish_qos` of 1 is recommended for large
+  'catchups'.
 - The requester and responder support TLS with a `[[[tls]]]` subsection (`enable`, `ca_certs`,
   `certfile`, `certs_required`, `ciphers`, `keyfile`, `tls_version`), using the shared
   `mqttcommon.configure_tls()`. `tls` is now a reserved instance name, and the two sides can use
