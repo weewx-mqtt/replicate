@@ -1221,9 +1221,6 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if to_bool(metadata.get('incomplete', False)):
             self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
                               f"{metadata.get('error')}.")
-        if to_bool(metadata.get('has_more', False)):
-            self.logger.info(None, f"The responder has more records for {data_binding}; "
-                             'the next startup continues from the newest record received.')
 
     def _finish_or_continue(self, data_binding, metadata):
         ''' End the catchup, or remember where the next window starts.
@@ -1366,17 +1363,37 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         Secondary records and metadata are processed here too, so a stream of them is not
         mistaken for an idle responder. '''
         while True:
+            # Route everything that has arrived before deciding what to do next, so a window
+            # is never continued past records that are still waiting to be queued.
+            self._process_messages()
             try:
                 return self.data_queue.get_nowait()
             except queue.Empty:
                 pass
 
+            # Only ask for the next window once the queued records have been consumed; that
+            # is what makes the responder's window follow this replica's progress.
+            self._continue_catchup()
+
             try:
-                msg = self.message_queue.get(True, wait_before_retry)
+                self.message_queue.get(True, wait_before_retry)
             except queue.Empty:
                 return None
-            self._process_message(msg)
-            self._process_messages()
+
+    def _continue_catchup(self):
+        ''' Request the next window of every catchup the responder has more records for. '''
+        for data_binding, start in list(self.catchup_continuation.items()):
+            del self.catchup_continuation[data_binding]
+            data_binding_details = self.data_bindings.get(data_binding)
+            if not data_binding_details:
+                continue
+            self.logger.info(None, f"Requesting the next 'catchup' window for {data_binding} "
+                             f"from {self._format_timestamp(start)}.")
+            self.request_records(data_binding,
+                                 self.config.publish_qos,
+                                 data_binding_details['request_topic'],
+                                 start,
+                                 continuing=True)
 
     def _log_catchup_timeout(self, stop_on_catchup_complete):
         ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
@@ -1428,8 +1445,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             options.append(('timestamps', 'true'))
         return options
 
-    def request_records(self, data_binding_name, qos, topic, last_ts):
-        ''' Request the missing data. '''
+    def request_records(self, data_binding_name, qos, topic, last_ts, *, continuing=False):
+        ''' Request the missing data, or the next window of a continued 'catchup'. '''
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.ResponseTopic = self.response_topic
         properties.UserProperty = [
@@ -1441,7 +1458,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")
 
         # Record the request before publishing it, so its metadata cannot arrive first.
-        self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
+        # A continuation is the same 'catchup', so it must not add a second pending entry.
+        if not continuing:
+            self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
 
         self.mqtt_client.publish(topic,
                                  last_ts,

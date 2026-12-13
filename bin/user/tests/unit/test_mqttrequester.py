@@ -734,20 +734,82 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertTrue(any('could not publish the whole response' in message
                                 for message in messages))
 
-    def test_on_message_metadata_logs_more_records(self):
+    def test_continue_catchup_requests_the_next_window(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
-        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
-                    'last_timestamp': 2, 'final': True, 'has_more': True}
+        request_topic = helpers.random_string()
 
-        with patched_requester() as mocks:
+        with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
-            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.mqtt_client.publish.reset_mock()
 
-            process(SUT, instance_name, metadata, 'metadata')
+            SUT._continue_catchup()
 
-            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
-            self.assertTrue(any('has more records' in message for message in messages))
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][0], request_topic)
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000001)
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertIn(('data_binding', instance_name), properties.UserProperty)
+            self.assertIn(('metadata', 'true'), properties.UserProperty)
+            # It is the same catchup, so the pending entry is neither added nor cleared.
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+            self.assertEqual(SUT.catchup_continuation, {})
+
+    def test_continue_catchup_waits_for_the_queued_record(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+        record = {'dateTime': 1700000000}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.mqtt_client.publish.reset_mock()
+            SUT._on_message(None, create_message(instance_name, record))
+
+            generator = SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True)
+            self.assertEqual(next(generator), record)
+            # The window's record had not been consumed yet, so the next window waited.
+            SUT.mqtt_client.publish.assert_not_called()
+
+            self.assertEqual(list(generator), [])
+            self.assertEqual(SUT.mqtt_client.publish.call_count, 1)
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000001)
+
+    def test_a_continued_catchup_runs_window_by_window(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+        window_one = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                      'last_timestamp': 1700000000, 'final': True, 'has_more': True}
+        window_two = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1700000300,
+                      'last_timestamp': 1700000300, 'final': True, 'has_more': False}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.mqtt_client.publish.reset_mock()
+
+            process(SUT, instance_name, window_one, 'metadata')
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+            self.assertEqual(SUT.catchup_continuation, {instance_name: 1700000001})
+
+            SUT._continue_catchup()
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000001)
+
+            process(SUT, instance_name, window_two, 'metadata')
+            # The last window ends the catchup and releases the startup wait.
+            self.assertEqual(SUT.pending_catchup, {})
+            self.assertEqual(SUT.catchup_continuation, {})
+            self.assertIs(SUT.data_queue.get_nowait(), user.mqttreplicate.CATCHUP_COMPLETE)
 
 if __name__ == '__main__':
     helpers.run_tests()
