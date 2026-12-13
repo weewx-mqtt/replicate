@@ -79,6 +79,12 @@ def _instance_names(section):
     ''' The replicating instance subsections; 'tls' is reserved for the connection options. '''
     return [name for name in section.sections if name != TLS_SECTION]
 
+def _to_int_option(value, default):
+    ''' Parse an integer option; a blank value falls back to the default. '''
+    if value is None or value == '':
+        value = default
+    return to_int(value)
+
 class ThreadError(Exception):
     ''' Exception raised when a critical error occurs in a child thread. '''
 
@@ -310,6 +316,7 @@ class MQTTResponderConfig:
     batch_size: int = None
     batch_sleep: float = None
     max_limit: int = None
+    inflight_limit: int = None
     wait_for_inflight: int = None
     log_msg_count: int = None
     host: str = None
@@ -363,7 +370,9 @@ def parse_responder_config(config_dict, logger):
         delta=to_int(service_dict.get('delta', 60)),
         batch_size=to_int(service_dict.get('batch_size', 200)),
         batch_sleep=to_float(service_dict.get('batch_sleep', 0.1)),
-        max_limit=to_int(service_dict.get('max_limit', 0)) or 0,
+        max_limit=_to_int_option(service_dict.get('max_limit'), 0) or 0,
+        # 0 means no limit, which PublishTracker spells as None.
+        inflight_limit=_to_int_option(service_dict.get('inflight_limit'), 50) or None,
         wait_for_inflight=to_int(service_dict.get('wait_for_inflight', 2)),
         log_msg_count=to_int(service_dict.get('log_msg_count', 1000)),
         host=service_dict.get('host', 'localhost'),
@@ -660,9 +669,10 @@ class MQTTResponderThread(threading.Thread):
             self.data_bindings[data_binding_key]['manager_dict'] = \
                 weewx.manager.get_manager_dict_from_config(config_dict, data_binding_name)
 
-        # The window is unbounded: each catchup batch is drained before the next, so
-        # pacing comes from the batch boundary rather than a per-publish wait.
-        self.inflight = mqttcommon.PublishTracker(max_outstanding=None)
+        # Each publish is tracked before the next is handed to paho, so a full window waits
+        # for the oldest instead of letting paho's own queue grow without bound. The batch
+        # boundary still drains and paces the whole batch.
+        self.inflight = mqttcommon.PublishTracker(max_outstanding=config.inflight_limit)
 
     def run(self):
         ''' Publish the data. '''

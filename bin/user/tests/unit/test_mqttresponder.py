@@ -344,6 +344,35 @@ class TestMQTTResponder(unittest.TestCase):
 
             self.assertEqual(SUT.config.max_limit, 100)
 
+    def test_inflight_limit_defaults_to_fifty(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.inflight_limit, 50)
+
+    def test_inflight_limit_is_parsed(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(section_overrides={'inflight_limit': 10})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.inflight_limit, 10)
+
+    def test_inflight_limit_zero_is_no_limit(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'inflight_limit': 0})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            # PublishTracker spells "no limit" as None.
+            self.assertIsNone(SUT.config.inflight_limit)
+
     def test_on_message(self):
         mock_engine = mock.Mock()
         config, _, _ = create_responder_service_config()

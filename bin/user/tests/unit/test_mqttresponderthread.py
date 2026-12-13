@@ -404,7 +404,7 @@ class TestMQTTResponderThread(unittest.TestCase):
                 mock_thread_error.set.assert_called_once_with()
                 mock_db_manager.close.assert_called_once()
 
-    def test_track_inflight_keeps_every_publish_until_the_batch_is_drained(self):
+    def test_track_inflight_is_unbounded_without_a_limit(self):
         mock_logger = mock.Mock()
         config, instance_name, _ = create_responder_thread_config_dict()
 
@@ -425,8 +425,35 @@ class TestMQTTResponderThread(unittest.TestCase):
         SUT._track_inflight(first)
         SUT._track_inflight(second)
         self.assertEqual(list(SUT.inflight.inflight.values()), [first, second])
-        # The window is unbounded; waiting happens at the batch boundary instead.
+        # No limit: waiting happens at the batch boundary instead.
         first.wait_for_publish.assert_not_called()
+
+    def test_track_inflight_waits_for_the_oldest_when_the_window_is_full(self):
+        mock_logger = mock.Mock()
+        config, instance_name, _ = create_responder_thread_config_dict()
+        keepalive = random.randint(1, 99)
+
+        with mock.patch('user.mqttreplicate.threading'):
+            with mock.patch('user.mqttreplicate.weewx.manager'):
+                thread_config = user.mqttreplicate.MQTTResponderConfig(
+                    instance_name=instance_name,
+                    keepalive=keepalive,
+                    inflight_limit=1)
+                SUT = create_thread(mock_logger, None, None, thread_config, config, mock.Mock())
+
+        first = mock.Mock()
+        first.mid = 1
+        first.is_published.return_value = False
+        second = mock.Mock()
+        second.mid = 2
+        second.is_published.return_value = False
+
+        SUT._track_inflight(first)
+        SUT._track_inflight(second)
+
+        # The second publish fills the window, so paho has to confirm the first.
+        first.wait_for_publish.assert_called_once_with(keepalive)
+        self.assertEqual(list(SUT.inflight.inflight.values()), [second])
 
     def test_prune_inflight_drops_published_messages(self):
         mock_logger = mock.Mock()
