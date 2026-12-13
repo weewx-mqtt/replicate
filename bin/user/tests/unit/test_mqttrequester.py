@@ -15,6 +15,7 @@ from collections import namedtuple
 import queue
 import random
 import threading
+import time
 
 import paho.mqtt.client as paho_mqtt
 
@@ -207,7 +208,32 @@ class TestMQTTRequester(unittest.TestCase):
                         pass
 
                     self.assertEqual(mock_get.call_count, 4)
-                    self.assertEqual(mocks.logger().info.call_count, 2)
+                    # The request, the retry timeout (no metadata from the mock responder),
+                    # and the final received count.
+                    self.assertEqual(mocks.logger().info.call_count, 3)
+                    messages = [call[0][1] for call in mocks.logger().info.call_args_list]
+                    self.assertTrue(any('ended without the final metadata' in message
+                                        for message in messages))
+
+    def test_gen_startup_records_logs_the_reported_count(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            with patch(user.mqttreplicate.queue, 'PriorityQueue', PriorityQueueStub):
+                with mock.patch.object(user.mqttreplicate.queue.PriorityQueue,
+                                       'get',
+                                       side_effect=PriorityQueueStub.get,
+                                       autospec=True):
+                    SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+                    SUT.catchup_main_record_count = 7
+                    SUT.pending_catchup.clear()
+
+                    for _record in SUT.genStartupRecords(0):
+                        pass
+
+        messages = [call[0][1] for call in mocks.logger().info.call_args_list]
+        self.assertTrue(any('the responder reported 7' in message for message in messages))
 
     def test_gen_archive_records(self):
         mock_engine = mock.Mock()
@@ -395,6 +421,59 @@ class TestMQTTRequester(unittest.TestCase):
             # The main record is only yielded after the secondary queue is written.
             mock_db_manager.addRecord.assert_called_once_with(secondary_record)
 
+    def test_gen_replica_record_stops_when_the_catchup_is_complete(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+        record = {'dateTime': random.randint(1, 9999)}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_queue.put((record['dateTime'], record))
+            # The final metadata arrives before the startup records are asked for.
+            for data_binding in list(SUT.pending_catchup):
+                SUT._clear_pending_catchup(data_binding)
+
+            start = time.time()
+            records = list(SUT.gen_replica_record(5, 10, stop_on_catchup_complete=True))
+            elapsed = time.time() - start
+
+        self.assertEqual(records, [record])
+        # Completion wakes the wait, so the 10 second retry is never used.
+        self.assertLess(elapsed, 5)
+
+    def test_gen_replica_record_waits_when_the_catchup_is_pending(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.pending_catchup[instance_name] = 1
+
+            records = list(SUT.gen_replica_record(2, 0.01, stop_on_catchup_complete=True))
+
+            # No metadata arrived, so the retry timeout ends the wait and says which request
+            # never reported completion.
+            self.assertEqual(records, [])
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('ended without the final metadata' in message
+                                for message in messages))
+
+    def test_gen_archive_records_ignores_the_catchup_completion(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(
+            requester_overrides={'archive_max_tries': 2, 'archive_wait_before_retry': 0.01})
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.pending_catchup.clear()
+
+            self.assertEqual(list(SUT.genArchiveRecords(None)), [])
+
+            # Live archive records have no metadata, so they always wait out the retries.
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertFalse(any('ended without the final metadata' in message
+                                 for message in messages))
+
     def test_on_message_with_main_database(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
@@ -447,6 +526,57 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIn(f'Response metadata for {instance_name}', message)
             self.assertIn('2 records', message)
             self.assertIn('final: True', message)
+
+    def test_on_message_metadata_ends_the_catchup(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        final = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                 'last_timestamp': 2, 'final': True}
+        checkpoint = dict(final, chunk=2, final=False)
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            SUT.pending_catchup = {instance_name: 2}
+
+            # A checkpoint does not end the request; the final metadata clears exactly one.
+            SUT._on_message(None, create_message(instance_name, checkpoint, message_type='metadata'))
+            self.assertEqual(SUT.pending_catchup, {instance_name: 2})
+
+            SUT._on_message(None, create_message(instance_name, final, message_type='metadata'))
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+
+    def test_on_message_metadata_sums_the_main_record_count(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 3, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': False}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+
+            # Checkpoints add up, so the final log can be compared with what was received.
+            self.assertEqual(SUT.catchup_main_record_count, 6)
+
+    def test_on_message_metadata_ignores_secondary_bindings(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 3, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': True}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'secondary'}}
+
+            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+
+            # Only the main binding drives the archive records, so it owns the reported count.
+            self.assertIsNone(SUT.catchup_main_record_count)
 
     def test_on_message_empty_metadata(self):
         mock_engine = mock.Mock()

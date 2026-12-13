@@ -68,6 +68,10 @@ MESSAGE_TYPE_METADATA = 'metadata'
 # The request property that asks the responder for the metadata messages.
 METADATA_REQUEST_PROPERTY = 'metadata'
 
+# Queued when the last 'catchup' request completes, so the driver thread wakes instead of
+# waiting out the retry timeout. The infinite timestamp sorts it after every record.
+CATCHUP_COMPLETE = (float('inf'), None)
+
 def _instance_names(section):
     ''' The replicating instance subsections; 'tls' is reserved for the connection options. '''
     return [name for name in section.sections if name != TLS_SECTION]
@@ -879,6 +883,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # is not it. Callbacks queue the secondary records; the driver thread writes them.
         self.secondary_queue = queue.Queue()
 
+        # The 'catchup' requests whose final metadata has not arrived yet. request_records()
+        # records one before publishing, so the final metadata always has one to clear.
+        self.pending_catchup = {}
+        # The record count the responder reported for the main binding, or None until it does.
+        self.catchup_main_record_count = None
+
         # paho's network loop owns the first connection and every reconnect.
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
         self.mqtt_client.loop_start()
@@ -1010,11 +1020,36 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
     def _handle_metadata(self, data_binding, metadata):
         ''' Log the metadata that ends a 'catchup' response. '''
+        record_count = to_int(metadata.get('record_count')) or 0
         self.logger.info(None, f"Response metadata for {data_binding}: "
-                         f"{metadata.get('record_count')} records, "
+                         f"{record_count} records, "
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
                          f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
-                         f"final: {metadata.get('final')}.")
+                         f"final: {to_bool(metadata.get('final'))}.")
+        if self.data_bindings[data_binding]['type'] == 'main':
+            self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
+        if to_bool(metadata.get('final')):
+            self._clear_pending_catchup(data_binding)
+
+    def _clear_pending_catchup(self, data_binding):
+        ''' Clear one outstanding 'catchup' request when its final metadata arrives. '''
+        if data_binding not in self.pending_catchup:
+            return
+        remaining = self.pending_catchup[data_binding] - 1
+        if remaining > 0:
+            self.pending_catchup[data_binding] = remaining
+            return
+
+        del self.pending_catchup[data_binding]
+        if not self.pending_catchup:
+            # Wake the driver thread rather than let it wait out the retry timeout.
+            self.data_queue.put(CATCHUP_COMPLETE)
+
+    def _reported_catchup_count(self):
+        ''' The responder's record count for the main binding, when it reported one. '''
+        if self.catchup_main_record_count is None:
+            return ''
+        return f"; the responder reported {self.catchup_main_record_count}"
 
     @staticmethod
     def _format_timestamp(timestamp):
@@ -1054,7 +1089,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         record_count = 0
         record = {'dateTime': 0}
         for record in self.gen_replica_record(self.config.startup_max_tries,
-                                              self.config.startup_wait_before_retry):
+                                              self.config.startup_wait_before_retry,
+                                              stop_on_catchup_complete=True):
             record_count += 1
             # ToDo: Make configurable
             if record_count % 1000 == 0:
@@ -1062,29 +1098,67 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             yield record
 
         # ToDo: decided what to do when record_count is 0
-        self.logger.info(None, f"Received {record_count} 'catchup' records, {weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
+        self.logger.info(None, f"Received {record_count} 'catchup' records, "
+                         f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}"
+                         f"{self._reported_catchup_count()}")
 
     def genArchiveRecords(self, _lastgood_ts):
         yield from self.gen_replica_record(self.config.archive_max_tries,
                                            self.config.archive_wait_before_retry)
 
-    def gen_replica_record(self, max_tries, wait_before_retry):
-        ''' Generator to return the records that are in the queue. '''
-        tries = 0
+    def gen_replica_record(self, max_tries, wait_before_retry, *, stop_on_catchup_complete=False):
+        ''' Generator to return the records that are in the queue.
+
+        A 'catchup' in progress ends when the responder reports its final metadata, instead of
+        waiting out the retries. Only the startup wait sets stop_on_catchup_complete; the live
+        archive records have no metadata to end them. '''
         while True:
-            try:
-                record = self.data_queue.get(True, wait_before_retry)[1]
-                tries = 0
-                # Write what arrived before this main record, so the NEW_ARCHIVE_RECORD
-                # handlers see the other databases up to date.
-                self._write_secondary_records()
-                yield record
-            except queue.Empty:
-                tries += 1
-                self.logger.debug(None, f"No replica record available after a wait of {wait_before_retry} seconds, "
-                                  f"try {tries} of {max_tries}.")
-                if tries >= max_tries:
-                    break
+            entry = self._wait_for_replica_entry(max_tries, wait_before_retry,
+                                                 stop_on_catchup_complete)
+            if entry is None:
+                return
+            # Write what arrived before this main record, so the NEW_ARCHIVE_RECORD
+            # handlers see the other databases up to date.
+            self._write_secondary_records()
+            yield entry[1]
+
+    def _wait_for_replica_entry(self, max_tries, wait_before_retry, stop_on_catchup_complete):
+        ''' Wait for the next archive record; None when this wait is over.
+
+        The retry budget restarts with every record, so a slow response is not cut short by
+        waits that happened before it produced anything. '''
+        tries = 0
+        while tries < max_tries:
+            tries += 1
+            entry = self._next_replica_entry(wait_before_retry)
+            if self._is_replica_record(entry):
+                return entry
+            if entry is CATCHUP_COMPLETE and stop_on_catchup_complete:
+                self.logger.debug(None, 'The catchup response is complete.')
+                return None
+            self.logger.debug(None, f"No replica record available after a wait of {wait_before_retry} seconds, "
+                              f"try {tries} of {max_tries}.")
+        self._log_catchup_timeout(stop_on_catchup_complete)
+        return None
+
+    @staticmethod
+    def _is_replica_record(entry):
+        ''' Whether the entry is an archive record, not a sentinel or a timed out wait. '''
+        return entry is not None and entry is not CATCHUP_COMPLETE
+
+    def _next_replica_entry(self, wait_before_retry):
+        ''' Return the next queued entry, or None when the wait times out. '''
+        try:
+            return self.data_queue.get(True, wait_before_retry)
+        except queue.Empty:
+            return None
+
+    def _log_catchup_timeout(self, stop_on_catchup_complete):
+        ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
+        if not stop_on_catchup_complete:
+            return
+        self.logger.info(None, 'The catchup response ended without the final metadata from '
+                         f'{", ".join(sorted(self.pending_catchup))}.')
 
     def genLoopPackets(self):
         while True:
@@ -1124,6 +1198,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ]
 
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")
+
+        # Record the request before publishing it, so its metadata cannot arrive first.
+        self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
 
         self.mqtt_client.publish(topic,
                                  last_ts,

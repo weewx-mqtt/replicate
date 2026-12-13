@@ -95,11 +95,13 @@ The default value is 300.
 ### startup_max_tries
 
 When performing 'catch up', the maximum number of times to see if the necessary data is available.
+This is the fallback: the 'catchup' ends as soon as the responder sends the final metadata message.
 The default value is 2.
 
 ### startup_wait_before_retry
 
 When performing 'catch up', the amount of time to `wait` for the necessary data.
+This is the fallback: the 'catchup' ends as soon as the responder sends the final metadata message.
 The default value is 10.
 
 ### archive_max_tries
