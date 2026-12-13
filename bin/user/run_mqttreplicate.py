@@ -27,6 +27,23 @@ def module_version():
     raise RuntimeError('mqttreplicate.py has no VERSION')
 
 
+def catchup_options(options):
+    """ The standalone 'catchup' options, as Requester configuration values.
+
+    An option that was not given is left out, so the configuration file keeps its value.
+    """
+    applied = {}
+    if options.end_timestamp is not None:
+        applied['end_timestamp'] = str(options.end_timestamp)
+    if options.limit is not None:
+        applied['limit'] = str(options.limit)
+    if options.chunk is not None:
+        applied['chunk'] = str(options.chunk)
+    if options.metadata_timestamps:
+        applied['metadata_timestamps'] = 'true'
+    return applied
+
+
 if __name__ == '__main__':
     typical_install_locations = {
         'pip': {
@@ -76,6 +93,15 @@ if __name__ == '__main__':
 
         subparser.add_argument('--archive-delay', type=int, default=30,
                                help='The simulated archive delay in seconds.')
+
+        subparser.add_argument('--end-timestamp', type=int,
+                               help='Only request records up to this epoch timestamp.')
+        subparser.add_argument('--limit', type=int,
+                               help='The maximum number of records to request.')
+        subparser.add_argument('--chunk', type=int,
+                               help='Ask for a progress message every N records.')
+        subparser.add_argument('--metadata-timestamps', action='store_true',
+                               help='Ask for every record timestamp in the progress messages.')
 
         return subparser
 
@@ -148,6 +174,7 @@ if __name__ == '__main__':
 
         archive_delay = options.archive_delay
         stn_dict = config_dict['MQTTReplicate']['Requester']
+        stn_dict.update(catchup_options(options))
         archive_interval = weeutil.weeutil.to_int(stn_dict.get('archive_interval', 300))
 
         mqtt_requester = mqttreplicate.MQTTRequester(config_dict, engine)
@@ -218,4 +245,5 @@ if __name__ == '__main__':
         else:
             arg_parser.print_help()
 
-main()
+if __name__ == '__main__':
+    main()
