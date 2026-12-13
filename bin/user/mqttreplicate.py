@@ -588,6 +588,7 @@ class ResponseSummary:
     last_timestamp: int = None
     total_count: int = 0
     has_more: bool = False
+    timestamps: list = dataclasses.field(default_factory=list)
 
     def add(self, timestamp):
         ''' Add one sent record. '''
@@ -596,6 +597,7 @@ class ResponseSummary:
         if self.first_timestamp is None:
             self.first_timestamp = timestamp
         self.last_timestamp = timestamp
+        self.timestamps.append(timestamp)
 
     def chunk_full(self):
         ''' Whether the current chunk holds every record it may report. '''
@@ -607,6 +609,7 @@ class ResponseSummary:
         self.record_count = 0
         self.first_timestamp = None
         self.last_timestamp = None
+        self.timestamps = []
 
 class MQTTResponderThread(threading.Thread):
     # (thread state) pylint: disable=too-many-instance-attributes
@@ -781,13 +784,7 @@ class MQTTResponderThread(threading.Thread):
 
     def _publish_metadata(self, data, summary, final):
         ''' Publish a metadata message for the records the summary currently covers. '''
-        metadata = {'chunk': summary.chunk,
-                    'record_count': summary.record_count,
-                    'first_timestamp': summary.first_timestamp,
-                    'last_timestamp': summary.last_timestamp,
-                    'final': final,
-                    'has_more': summary.has_more if final else False,
-                    'incomplete': False}
+        metadata = self._metadata_payload(data, summary, final)
         payload = json.dumps(metadata)
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.UserProperty = [
@@ -799,6 +796,24 @@ class MQTTResponderThread(threading.Thread):
         if mqtt_message_info is not None:
             self._track_inflight(mqtt_message_info)
         return mqtt_message_info
+
+    def _metadata_payload(self, data, summary, final):
+        ''' The metadata message body; the timestamps are only included when requested. '''
+        metadata = {'chunk': summary.chunk,
+                    'record_count': summary.record_count,
+                    'first_timestamp': summary.first_timestamp,
+                    'last_timestamp': summary.last_timestamp,
+                    'final': final,
+                    'has_more': summary.has_more if final else False,
+                    'incomplete': False}
+        if self._timestamps_requested(data):
+            metadata['timestamps'] = summary.timestamps
+        return metadata
+
+    @staticmethod
+    def _timestamps_requested(data):
+        ''' Whether the request asked for the record timestamps in the metadata. '''
+        return to_bool(data.get('options', {}).get('timestamps', False))
 
     def _publish_payload(self, data, payload, properties):
         ''' Publish a payload; return its message info, or None on a refused publish. '''
@@ -876,6 +891,7 @@ class MQTTRequesterConfig:
     limit: int = None
     end_timestamp: int = None
     chunk: int = None
+    metadata_timestamps: bool = None
     subscribe_qos: int = None
     publish_qos: int = None
     archive_topic: str = None
@@ -916,6 +932,7 @@ def parse_requester_config(config_dict, logger):
         limit=to_int(stn_dict.get('limit', 0) or 0) or 0,
         end_timestamp=to_int(stn_dict.get('end_timestamp')) if stn_dict.get('end_timestamp') else None,
         chunk=to_int(stn_dict.get('chunk', 0) or 0) or 0,
+        metadata_timestamps=to_bool(stn_dict.get('metadata_timestamps') or False),
         subscribe_qos=to_int(stn_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(stn_dict.get('publish_qos', 1)),
         archive_topic=stn_dict.get('archive_topic', ARCHIVE_TOPIC),
@@ -1286,6 +1303,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             options.append(('limit', str(self.config.limit)))
         if self.config.chunk:
             options.append(('chunk', str(self.config.chunk)))
+        if self.config.metadata_timestamps:
+            options.append(('timestamps', 'true'))
         return options
 
     def request_records(self, data_binding_name, qos, topic, last_ts):

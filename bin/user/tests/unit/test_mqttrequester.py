@@ -635,14 +635,17 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.config.limit, 0)
             self.assertIsNone(SUT.config.end_timestamp)
             self.assertEqual(SUT.config.chunk, 0)
+            self.assertFalse(SUT.config.metadata_timestamps)
             self.assertNotIn('limit', names)
             self.assertNotIn('end_timestamp', names)
             self.assertNotIn('chunk', names)
+            self.assertNotIn('timestamps', names)
 
     def test_catchup_options_are_parsed(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(
-            requester_overrides={'limit': 100, 'end_timestamp': 1700000000, 'chunk': 50})
+            requester_overrides={'limit': 100, 'end_timestamp': 1700000000, 'chunk': 50,
+                                 'metadata_timestamps': True})
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
@@ -650,11 +653,13 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.config.limit, 100)
             self.assertEqual(SUT.config.end_timestamp, 1700000000)
             self.assertEqual(SUT.config.chunk, 50)
+            self.assertTrue(SUT.config.metadata_timestamps)
 
     def test_blank_catchup_options_are_unset(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(
-            requester_overrides={'limit': '', 'end_timestamp': '', 'chunk': ''})
+            requester_overrides={'limit': '', 'end_timestamp': '', 'chunk': '',
+                                 'metadata_timestamps': ''})
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
@@ -663,6 +668,7 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.config.limit, 0)
             self.assertIsNone(SUT.config.end_timestamp)
             self.assertEqual(SUT.config.chunk, 0)
+            self.assertFalse(SUT.config.metadata_timestamps)
 
     def test_request_records_sends_the_catchup_options(self):
         mock_engine = mock.Mock()
@@ -673,6 +679,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.config.limit = 100
             SUT.config.end_timestamp = 1700000000
             SUT.config.chunk = 25
+            SUT.config.metadata_timestamps = True
             SUT.mqtt_client.publish.reset_mock()
 
             SUT.request_records(instance_name, 1, 'request/topic', 0)
@@ -682,6 +689,7 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIn(('limit', '100'), properties.UserProperty)
             self.assertIn(('end_timestamp', '1700000000'), properties.UserProperty)
             self.assertIn(('chunk', '25'), properties.UserProperty)
+            self.assertIn(('timestamps', 'true'), properties.UserProperty)
 
     def test_on_message_metadata_logs_more_records(self):
         mock_engine = mock.Mock()

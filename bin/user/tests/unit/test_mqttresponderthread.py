@@ -264,6 +264,17 @@ class TestMQTTResponderThread(unittest.TestCase):
         self.assertEqual(client.publish.call_count, 5)
         self.assertEqual(metadata, [])
 
+    def test_respond_includes_the_timestamps_when_requested(self):
+        metadata, _ = respond({'metadata': 'true', 'chunk': '2', 'timestamps': 'true'},
+                              [{'dateTime': index} for index in range(5)])
+
+        self.assertEqual([m['timestamps'] for m in metadata], [[0, 1], [2, 3], [4]])
+
+    def test_respond_omits_the_timestamps_by_default(self):
+        metadata, _ = respond({'metadata': 'true'}, [{'dateTime': index} for index in range(2)])
+
+        self.assertNotIn('timestamps', metadata[0])
+
     def test_metadata_requested_reads_the_request_option(self):
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested({}))
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._metadata_requested(
