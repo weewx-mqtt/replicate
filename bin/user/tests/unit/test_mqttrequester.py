@@ -12,7 +12,6 @@ import unittest
 import mock
 
 from collections import namedtuple
-import queue
 import random
 import threading
 import time
@@ -24,27 +23,11 @@ import helpers
 import user.mqttreplicate
 from user.tests.unit.replicate_helpers import create_requester_config, patched_requester
 
-class PriorityQueueStub:
-    def __init__(self):
-        # Some variables that are only used for testing
-        self.get_call_count = 0
+def process(SUT, data_binding, record, message_type=None):
+    """ Deliver a response and process it as the driver thread would. """
+    SUT._on_message(None, create_message(data_binding, record, message_type))
+    SUT._process_messages()
 
-    def get(self, _block, _timeout):
-        self.get_call_count += 1
-        if self.get_call_count == 2:
-            return ({'dateTime': random.randint(0, 9999)}, {'dateTime': random.randint(10000, 19999)})
-
-        raise queue.Empty
-
-import contextlib
-@contextlib.contextmanager
-def patch(module, old, new):
-    original = getattr(module, old)
-    setattr(module, old, new)
-    try:
-        yield
-    finally:
-        setattr(module, old, original)
 
 def create_message(data_binding, record, message_type=None):
     """ Build an MQTT message carrying a replication response. """
@@ -175,7 +158,9 @@ class TestMQTTRequester(unittest.TestCase):
 
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             record = {'dateTime': random.randint(1, 9999)}
-            SUT.secondary_queue.put((f'{instance_name}/{primary_name}', record))
+            # The record is a secondary binding's, so it is written rather than queued.
+            SUT.data_bindings[f'{instance_name}/{primary_name}']['type'] = 'secondary'
+            SUT._on_message(None, create_message(f'{instance_name}/{primary_name}', record))
             SUT.closePort()
 
             SUT.mqtt_client.disconnect.assert_called_once_with()
@@ -193,66 +178,56 @@ class TestMQTTRequester(unittest.TestCase):
 
     def test_gen_startup_records(self):
         mock_engine = mock.Mock()
-        config, _, _ = create_requester_config()
+        config, instance_name, _ = create_requester_config(
+            requester_overrides={'startup_max_tries': 2, 'startup_wait_before_retry': 0.01})
+        records = [{'dateTime': 1000}, {'dateTime': 1300}]
 
         with patched_requester() as mocks:
-            with patch(user.mqttreplicate.queue, 'PriorityQueue', PriorityQueueStub):
-                with mock.patch.object(user.mqttreplicate.queue.PriorityQueue,
-                                       'get',
-                                       side_effect=PriorityQueueStub.get,
-                                       autospec=True) as mock_get:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            for record in records:
+                SUT._on_message(None, create_message(instance_name, record))
 
-                    SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            self.assertEqual(list(SUT.genStartupRecords(0)), records)
 
-                    for _record in SUT.genStartupRecords(random.randint(1, 9999)):
-                        pass
-
-                    self.assertEqual(mock_get.call_count, 4)
-                    # The request, the retry timeout (no metadata from the mock responder),
-                    # and the final received count.
-                    self.assertEqual(mocks.logger().info.call_count, 3)
-                    messages = [call[0][1] for call in mocks.logger().info.call_args_list]
-                    self.assertTrue(any('ended without the final metadata' in message
-                                        for message in messages))
+            messages = [call[0][1] for call in mocks.logger().info.call_args_list]
+            self.assertTrue(any("Received 2 'catchup' records" in message for message in messages))
+            # The mock responder sent no metadata, so the retry timeout ended the wait.
+            self.assertTrue(any('ended without the final metadata' in message
+                                for message in messages))
 
     def test_gen_startup_records_logs_the_reported_count(self):
         mock_engine = mock.Mock()
-        config, _, _ = create_requester_config()
+        config, instance_name, _ = create_requester_config(
+            requester_overrides={'startup_max_tries': 1, 'startup_wait_before_retry': 0.01})
 
         with patched_requester() as mocks:
-            with patch(user.mqttreplicate.queue, 'PriorityQueue', PriorityQueueStub):
-                with mock.patch.object(user.mqttreplicate.queue.PriorityQueue,
-                                       'get',
-                                       side_effect=PriorityQueueStub.get,
-                                       autospec=True):
-                    SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
-                    SUT.catchup_main_record_count = 7
-                    SUT.pending_catchup.clear()
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.catchup_main_record_count = 7
+            for data_binding in list(SUT.pending_catchup):
+                SUT._clear_pending_catchup(data_binding)
 
-                    for _record in SUT.genStartupRecords(0):
-                        pass
+            self.assertEqual(list(SUT.genStartupRecords(0)), [])
 
         messages = [call[0][1] for call in mocks.logger().info.call_args_list]
         self.assertTrue(any('the responder reported 7' in message for message in messages))
 
     def test_gen_archive_records(self):
         mock_engine = mock.Mock()
-        config, _, _ = create_requester_config()
+        config, instance_name, _ = create_requester_config(
+            requester_overrides={'archive_max_tries': 2, 'archive_wait_before_retry': 0.01})
+        records = [{'dateTime': 1000}]
 
         with patched_requester() as mocks:
-            with patch(user.mqttreplicate.queue, 'PriorityQueue', PriorityQueueStub):
-                with mock.patch.object(user.mqttreplicate.queue.PriorityQueue,
-                                       'get',
-                                       side_effect=PriorityQueueStub.get,
-                                       autospec=True) as mock_get:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            for record in records:
+                SUT._on_message(None, create_message(instance_name, record))
 
-                    SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            self.assertEqual(list(SUT.genArchiveRecords(0)), records)
 
-                    for _record in SUT.genArchiveRecords(random.randint(1, 9999)):
-                        pass
-
-                    self.assertEqual(mock_get.call_count, 4)
-                    self.assertEqual(mocks.logger().info.call_count, 1)
+            self.assertEqual(mocks.logger().info.call_count, 1)
 
     def test_on_connect(self):
         mock_engine = mock.Mock()
@@ -335,13 +310,20 @@ class TestMQTTRequester(unittest.TestCase):
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
-            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': None}}
+            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
+            message = create_message(instance_name, data)
 
-            SUT._on_message(None, create_message(instance_name, data))
+            SUT._on_message(None, message)
 
-            # The callback thread only queues; the driver thread writes.
-            self.assertEqual(SUT.secondary_queue.get_nowait(), (instance_name, data))
+            # paho's thread only queues: nothing is parsed and nothing is written there.
+            self.assertIs(SUT.message_queue.get_nowait(), message)
             mock_db_manager.addRecord.assert_not_called()
+
+            SUT.message_queue.put(message)
+            SUT._process_messages()
+
+            mock_db_manager.addRecord.assert_called_once_with(data)
+            self.assertTrue(SUT.message_queue.empty())
 
     def test_on_message_writes_secondary_records_on_the_driver_thread(self):
         mock_engine = mock.Mock()
@@ -364,11 +346,11 @@ class TestMQTTRequester(unittest.TestCase):
             # The manager was opened on this thread; SQLite refuses to use it from another one.
             self.assertEqual(written_on, [])
 
-            SUT._write_secondary_records()
+            SUT._process_messages()
 
             self.assertEqual(written_on, [threading.get_ident()])
 
-    def test_write_secondary_records(self):
+    def test_process_messages_writes_secondary_records(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
         mock_db_manager = mock.Mock()
@@ -378,14 +360,14 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
             for record in records:
-                SUT.secondary_queue.put((instance_name, record))
+                SUT.message_queue.put(create_message(instance_name, record))
 
-            SUT._write_secondary_records()
+            SUT._process_messages()
 
             self.assertEqual([call[0][0] for call in mock_db_manager.addRecord.call_args_list], records)
-            self.assertTrue(SUT.secondary_queue.empty())
+            self.assertTrue(SUT.message_queue.empty())
 
-    def test_write_secondary_records_logs_and_continues(self):
+    def test_process_messages_logs_and_continues(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
         mock_db_manager = mock.Mock()
@@ -395,9 +377,10 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
             for _ in range(2):
-                SUT.secondary_queue.put((instance_name, {'dateTime': random.randint(1, 9999)}))
+                SUT.message_queue.put(create_message(instance_name,
+                                                     {'dateTime': random.randint(1, 9999)}))
 
-            SUT._write_secondary_records()
+            SUT._process_messages()
 
             self.assertEqual(mock_db_manager.addRecord.call_count, 2)
             messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
@@ -409,16 +392,21 @@ class TestMQTTRequester(unittest.TestCase):
         mock_db_manager = mock.Mock()
         record = {'dateTime': random.randint(1, 9999)}
         secondary_record = {'dateTime': random.randint(1, 9999)}
+        secondary_binding = f'{instance_name}/secondary'
+        main_binding = f'{instance_name}/main'
 
         with patched_requester():
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
-            SUT.data_bindings = {instance_name: {'dbmanager': mock_db_manager, 'type': 'secondary'}}
-            SUT.data_queue.put((record['dateTime'], record))
-            SUT.secondary_queue.put((instance_name, secondary_record))
+            SUT.data_bindings = {
+                secondary_binding: {'dbmanager': mock_db_manager, 'type': 'secondary'},
+                main_binding: {'dbmanager': mock.Mock(), 'type': 'main'},
+            }
+            SUT.message_queue.put(create_message(secondary_binding, secondary_record))
+            SUT.message_queue.put(create_message(main_binding, record))
 
             self.assertEqual(next(SUT.gen_replica_record(1, 0.1)), record)
 
-            # The main record is only yielded after the secondary queue is written.
+            # The main record is only yielded after the secondary record is written.
             mock_db_manager.addRecord.assert_called_once_with(secondary_record)
 
     def test_gen_replica_record_stops_when_the_catchup_is_complete(self):
@@ -484,7 +472,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
             SUT.data_queue = mock.Mock()
 
-            SUT._on_message(None, create_message(instance_name, data))
+            process(SUT, instance_name, data)
 
             SUT.data_queue.put.assert_called_once_with((data['dateTime'], data))
 
@@ -497,7 +485,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': None}}
             SUT.data_queue = mock.Mock()
 
-            SUT._on_message(None, create_message(helpers.random_string(), {'dateTime': 1}))
+            process(SUT, helpers.random_string(), {'dateTime': 1})
 
             SUT.data_queue.put.assert_not_called()
             self.assertIn('has unknown', mocks.logger.return_value.error.call_args[0][1])
@@ -515,13 +503,11 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
             SUT.data_queue = mock.Mock()
-            SUT.secondary_queue = mock.Mock()
 
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            process(SUT, instance_name, metadata, 'metadata')
 
             # Metadata is not a record and must not be queued.
             SUT.data_queue.put.assert_not_called()
-            SUT.secondary_queue.put.assert_not_called()
             message = mocks.logger.return_value.info.call_args[0][1]
             self.assertIn(f'Response metadata for {instance_name}', message)
             self.assertIn('2 records', message)
@@ -541,10 +527,10 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.pending_catchup = {instance_name: 2}
 
             # A checkpoint does not end the request; the final metadata clears exactly one.
-            SUT._on_message(None, create_message(instance_name, checkpoint, message_type='metadata'))
+            process(SUT, instance_name, checkpoint, 'metadata')
             self.assertEqual(SUT.pending_catchup, {instance_name: 2})
 
-            SUT._on_message(None, create_message(instance_name, final, message_type='metadata'))
+            process(SUT, instance_name, final, 'metadata')
             self.assertEqual(SUT.pending_catchup, {instance_name: 1})
 
     def test_on_message_metadata_sums_the_main_record_count(self):
@@ -557,8 +543,8 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
 
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            process(SUT, instance_name, metadata, 'metadata')
+            process(SUT, instance_name, metadata, 'metadata')
 
             # Checkpoints add up, so the final log can be compared with what was received.
             self.assertEqual(SUT.catchup_main_record_count, 6)
@@ -573,7 +559,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'secondary'}}
 
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            process(SUT, instance_name, metadata, 'metadata')
 
             # Only the main binding drives the archive records, so it owns the reported count.
             self.assertIsNone(SUT.catchup_main_record_count)
@@ -588,7 +574,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
 
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            process(SUT, instance_name, metadata, 'metadata')
 
             self.assertIn('none to none', mocks.logger.return_value.info.call_args[0][1])
 
@@ -602,8 +588,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.data_queue = mock.Mock()
 
             # A future message type must not be written as an archive record.
-            SUT._on_message(None, create_message(instance_name, {'dateTime': 1},
-                                                 message_type=helpers.random_string()))
+            process(SUT, instance_name, {'dateTime': 1}, helpers.random_string())
 
             SUT.data_queue.put.assert_not_called()
             self.assertIn('unsupported message_type',
@@ -701,7 +686,7 @@ class TestMQTTRequester(unittest.TestCase):
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
 
-            SUT._on_message(None, create_message(instance_name, metadata, message_type='metadata'))
+            process(SUT, instance_name, metadata, 'metadata')
 
             messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
             self.assertTrue(any('has more records' in message for message in messages))

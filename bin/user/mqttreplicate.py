@@ -982,9 +982,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.subscribed = threading.Event()
 
         self.data_queue = queue.PriorityQueue()
-        # SQLite connections are bound to the thread that opened them, and paho's network thread
-        # is not it. Callbacks queue the secondary records; the driver thread writes them.
-        self.secondary_queue = queue.Queue()
+        # paho's network thread only queues the responses; the driver thread parses them.
+        # Anything else keeps that thread from reading the socket during a large 'catchup',
+        # and the backlog then lands in the broker's queue, where records are dropped.
+        self.message_queue = queue.Queue()
 
         # The 'catchup' requests whose final metadata has not arrived yet. request_records()
         # records one before publishing, so the final metadata always has one to clear.
@@ -1081,6 +1082,27 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.mqtt_logger.get(level, self.logger.info)(None, f"({self.config.client_id}) MQTT log: {msg}")
 
     def _on_message(self, _userdata, msg):
+        ''' Queue the response and return to paho's network thread.
+
+        Parsing here would keep that thread from reading the socket, which is how a large
+        'catchup' overflows the broker's queue. The driver thread does the work instead. '''
+        try:
+            self.message_queue.put(msg)
+        except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+            # paho's network thread must not die on a callback exception.
+            self.logger.error(None, f"Queueing a response failed with {type(exception)} and reason {exception}.")
+
+    def _process_messages(self):
+        ''' Parse and route every queued response; only the driver thread may call this. '''
+        while True:
+            try:
+                msg = self.message_queue.get_nowait()
+            except queue.Empty:
+                return
+            self._process_message(msg)
+
+    def _process_message(self, msg):
+        ''' Parse one queued response and route it to its records' destination. '''
         try:
             record = json.loads(msg.payload.decode('utf-8'))
 
@@ -1116,8 +1138,16 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 # For all records from the 'main' db, create an archive_record
                 self.data_queue.put((record['dateTime'], record))
             else:
-                self.secondary_queue.put((data_binding, record))
+                self._write_record(data_binding, record)
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
+            self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
+            self.logger.error(None, f"{traceback.format_exc()}")
+
+    def _write_record(self, data_binding, record):
+        ''' Write one replicated secondary record; one bad record must not stop the loop. '''
+        try:
+            self.data_bindings[data_binding]['dbmanager'].addRecord(record)
+        except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
 
@@ -1161,21 +1191,6 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     def _format_timestamp(timestamp):
         ''' Render a metadata timestamp, or 'none' when there is not one. '''
         return 'none' if timestamp is None else weeutil.weeutil.timestamp_to_string(timestamp)
-
-    def _write_secondary_records(self):
-        ''' Write the queued secondary records; only the driver thread may call this. '''
-        while True:
-            try:
-                data_binding_name, record = self.secondary_queue.get_nowait()
-            except queue.Empty:
-                return
-
-            try:
-                self.data_bindings[data_binding_name]['dbmanager'].addRecord(record)
-            except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
-                # One bad record must not block the queue or stop the driver loop.
-                self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
-                self.logger.error(None, f"{traceback.format_exc()}")
 
     def _on_subscribe(self, _userdata, mid):
         if mid == self.response_topic_mid:
@@ -1223,9 +1238,6 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                                  stop_on_catchup_complete)
             if entry is None:
                 return
-            # Write what arrived before this main record, so the NEW_ARCHIVE_RECORD
-            # handlers see the other databases up to date.
-            self._write_secondary_records()
             yield entry[1]
 
     def _wait_for_replica_entry(self, max_tries, wait_before_retry, stop_on_catchup_complete):
@@ -1253,11 +1265,22 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         return entry is not None and entry is not CATCHUP_COMPLETE
 
     def _next_replica_entry(self, wait_before_retry):
-        ''' Return the next queued entry, or None when the wait times out. '''
-        try:
-            return self.data_queue.get(True, wait_before_retry)
-        except queue.Empty:
-            return None
+        ''' Return the next main record, or None when no response arrives in time.
+
+        Secondary records and metadata are processed here too, so a stream of them is not
+        mistaken for an idle responder. '''
+        while True:
+            try:
+                return self.data_queue.get_nowait()
+            except queue.Empty:
+                pass
+
+            try:
+                msg = self.message_queue.get(True, wait_before_retry)
+            except queue.Empty:
+                return None
+            self._process_message(msg)
+            self._process_messages()
 
     def _log_catchup_timeout(self, stop_on_catchup_complete):
         ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
@@ -1268,7 +1291,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
     def genLoopPackets(self):
         while True:
-            self._write_secondary_records()
+            self._process_messages()
 
             sleep_time = self.the_time + self.config.loop_interval - time.time()
             if sleep_time > 0:
@@ -1284,8 +1307,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.logger.info(None, "Shutting down the loop.")
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
-        # No callback can enqueue now; write what arrived while shutting down.
-        self._write_secondary_records()
+        # No callback can enqueue now; process what arrived while shutting down.
+        self._process_messages()
         for _, data_binding in self.data_bindings.items():
             if data_binding['dbmanager']:
                 data_binding['dbmanager'].close()
