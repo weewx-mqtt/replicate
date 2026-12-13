@@ -112,6 +112,35 @@ The default value is 2.
 When generating archive records, the amount of time to `wait` for the necessary data.
 The default value is 10.
 
+### limit
+
+The maximum number of records to request when performing a 'catchup'.
+The responder may send fewer, if its `max_limit` is lower.
+A value of 0 requests every missing record.
+The default value is 0.
+
+### end_timestamp
+
+The timestamp (epoch seconds) of the last record to request when performing a 'catchup'.
+Overrides `limit`.
+This is mainly useful when running the requester
+[standalone](../../standalone/requester/); a normal requester asks for everything it is missing.
+The default value is unset; there is no end timestamp.
+
+### chunk
+
+Ask the responder for a progress message every `chunk` records during a 'catchup'.
+A value below the responder's `batch_size` is raised to `batch_size`: the responder can only
+pace at batch boundaries, so a finer interval would add messages without adding control.
+A value of 0 asks for only the final message.
+The default value is 0.
+
+### metadata_timestamps
+
+Whether the responder sends the timestamp of every record in its progress messages.
+This can make the messages large for a large 'catchup'; use it with `chunk`.
+The default value is false.
+
 ### wait_for_thread_shutdown
 
 The time in seconds to wait for a thread to stop when shutting down.

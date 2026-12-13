@@ -20,3 +20,9 @@ The requester (driver) options. See [Requester](https://weewx-mqtt.github.io/rep
 ### [[Responder]]
 
 The responder (service) options. See [Responder](https://weewx-mqtt.github.io/replicate/common-options/responder/).
+
+### [[Catchup protocol]]
+
+The properties and messages the requester and responder exchange while replicating the archive
+records the requester is missing. See
+[Catchup Protocol](https://weewx-mqtt.github.io/replicate/common-options/catchup/).

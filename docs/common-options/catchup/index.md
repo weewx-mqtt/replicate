@@ -1,0 +1,252 @@
+---
+title: Catchup Protocol
+parent: Configuring MQTTReplicate
+nav_order: 3
+---
+
+## The 'catchup' protocol
+
+When the requester starts, it asks the responder for every archive record after the newest
+record it already has. The responder streams those records back on the requester's response
+topic. This page describes the MQTT v5 properties and messages that make that exchange bounded
+and observable.
+
+The exchange is optional on both ends:
+
+- A requester that does not ask for metadata gets none, which is what every requester did before
+  this protocol existed.
+- A responder that does not send metadata leaves the requester to end the 'catchup' on
+  `startup_max_tries` and `startup_wait_before_retry`, as before.
+
+Nothing in the record format changes: a record is still the JSON object produced by WeeWX's
+`genBatchRecords`.
+
+## The exchange
+
+```mermaid
+sequenceDiagram
+    participant Requester
+    participant Broker
+    participant Responder
+
+    Requester->>Broker: PUBLISH request topic
+    Note over Requester,Broker: payload: start timestamp<br/>data_binding, metadata=true<br/>ResponseTopic, limit, chunk, timestamps
+    Broker->>Responder: PUBLISH request topic
+
+    Responder->>Responder: genBatchRecords(start, end)
+    Note over Responder: published in batches of batch_size<br/>metadata every chunk records
+
+    loop every record
+        Responder->>Broker: PUBLISH response topic
+        Broker->>Requester: PUBLISH response topic
+    end
+
+    Responder->>Broker: PUBLISH response topic (metadata)
+    Broker->>Requester: PUBLISH response topic (metadata)
+    Note over Broker,Requester: final=true, record_count, has_more
+
+    Requester->>Requester: store the records, end the catchup
+```
+
+The requester asks on `{request_topic}/{instance name}`; the records and the metadata messages
+come back on the request's `ResponseTopic`. Live archive records use `archive_topic` instead and
+never carry metadata, so they cannot be mistaken for a 'catchup' response.
+
+## The request
+
+The requester publishes to `{request_topic}/{instance name}`. The payload is the start
+timestamp (epoch seconds); the records after it are requested. Options are MQTT v5
+`UserProperty` entries, separate from the payload.
+
+| UserProperty | Required | Meaning |
+| --- | --- | --- |
+| `data_binding` | yes | The `{instance name}/{binding name}` whose records are requested. |
+| `metadata` | no | `true` asks the responder to send the metadata messages below. |
+| `limit` | no | The maximum number of records wanted. Clamped by the responder's `max_limit`. |
+| `end_timestamp` | no | The last record wanted (epoch seconds, inclusive). Overrides `limit`. |
+| `chunk` | no | Ask for a metadata message every `chunk` records; values below `batch_size` are raised to it. |
+| `timestamps` | no | `true` asks for the record timestamps in each metadata message. |
+
+`end_timestamp` overrides `limit`, and both are unset by default. Every requester version that
+supports this protocol adds `metadata` to its requests.
+
+The `end_timestamp` is mainly useful when running the requester
+[standalone](../../standalone/requester/): a normal requester asks for everything it is missing.
+
+## The response
+
+The responder publishes the records and then the metadata messages to the `ResponseTopic` of the
+request. Every message carries a `data_binding` `UserProperty`. The responder sets
+`message_type` only on a metadata message, where it is `metadata`; a record never carries it, so
+the record format is unchanged. The requester reads a missing `message_type` as a record, and
+logs and drops any other value, so a future message type is never mistaken for a record.
+
+The responder publishes the metadata messages on the same client and topic as the records, and
+the final one after the last record, so MQTT's ordering guarantees that it cannot arrive before
+them.
+
+### Metadata payload
+
+The metadata payload is a JSON object.
+
+| Key | Meaning |
+| --- | --- |
+| `chunk` | The 1-based sequence number of this metadata message within the response. |
+| `record_count` | The number of records this message covers. `0` for a response with no records. |
+| `first_timestamp` | The `dateTime` of the first record this message covers; `null` when there are none. |
+| `last_timestamp` | The `dateTime` of the last record this message covers; `null` when there are none. |
+| `final` | `true` for the last metadata message of the response. |
+| `has_more` | `true` when the responder stopped at a limit and more records remain; set on the final message. |
+| `incomplete` | `true` when the response could not be published in full; `error` then has the reason. |
+| `error` | The reason the response is incomplete; present only when `incomplete` is `true`. |
+| `timestamps` | The `dateTime` of every record this message covers, when `timestamps` was requested. |
+
+Each metadata message describes the records it covers, not the response as a whole. A requester
+that wants the total adds `record_count` across the messages, but it already knows the total from
+the records it received.
+
+A response always ends with exactly one metadata message, including a response with no records.
+That is what lets the requester tell "there is nothing new" from "the responder is still
+working", instead of waiting out `startup_max_tries * startup_wait_before_retry`.
+
+### Example metadata messages
+
+The examples are payloads; every message also carries `data_binding` and
+`message_type = metadata`. The timestamps are arbitrary.
+
+A response with records, with the default options. One message ends the whole response:
+
+```json
+{
+  "chunk": 1,
+  "record_count": 288,
+  "first_timestamp": 1700000100,
+  "last_timestamp": 1700086500,
+  "final": true,
+  "has_more": false,
+  "incomplete": false
+}
+```
+
+A response with no records. This is how the requester learns that it is already up to date:
+
+```json
+{
+  "chunk": 1,
+  "record_count": 0,
+  "first_timestamp": null,
+  "last_timestamp": null,
+  "final": true,
+  "has_more": false,
+  "incomplete": false
+}
+```
+
+A response with `chunk = 3` and `timestamps = true`. The first message is a checkpoint and the
+second ends the response:
+
+```json
+{
+  "chunk": 1,
+  "record_count": 3,
+  "first_timestamp": 1700000100,
+  "last_timestamp": 1700000700,
+  "final": false,
+  "has_more": false,
+  "incomplete": false,
+  "timestamps": [1700000100, 1700000400, 1700000700]
+}
+```
+
+```json
+{
+  "chunk": 2,
+  "record_count": 1,
+  "first_timestamp": 1700001000,
+  "last_timestamp": 1700001000,
+  "final": true,
+  "has_more": false,
+  "incomplete": false,
+  "timestamps": [1700001000]
+}
+```
+
+A response stopped by the responder's `max_limit`, so the requester knows more records are
+waiting:
+
+```json
+{
+  "chunk": 1,
+  "record_count": 1000,
+  "first_timestamp": 1700000100,
+  "last_timestamp": 1700299900,
+  "final": true,
+  "has_more": true,
+  "incomplete": false
+}
+```
+
+## Who controls what
+
+| Option | Side | Controls |
+| --- | --- | --- |
+| start timestamp (request payload) | requester | The first record of the response. |
+| `limit` | requester | The records wanted; clamped by the responder's `max_limit`. |
+| `end_timestamp` | requester | The last record wanted; overrides `limit`. |
+| `chunk` | requester | How often a metadata message is sent. |
+| `metadata_timestamps` | requester | The payload size of each metadata message. |
+| `max_limit` | responder | The hard cap on the records in one response. |
+| `batch_size`, `batch_sleep` | responder | The publish pacing. |
+| `inflight_limit` | responder | The publishes handed to paho but not yet acknowledged. |
+| `log_msg_count` | responder | How often the published count is logged. |
+
+A request can make a response longer only through `limit` and `end_timestamp`, and `max_limit`
+bounds those. It cannot enlarge the responder's per-batch work: `batch_size`, `batch_sleep` and
+`inflight_limit` remain responder options, and `chunk` only adds metadata messages, never
+records. A `chunk` below `batch_size` is raised to `batch_size`, so the responder sends at most
+one metadata message per publish batch.
+
+## When a response is not complete
+
+- **`has_more` is `true`:** the request's `limit`, or the responder's `max_limit`, stopped the
+  response while records remain. The requester logs this. The next startup continues from the
+  newest record it stored, so the rest is caught up then. This version does not request the next
+  window within one startup.
+- **`incomplete` is `true`:** the responder could not publish every record, for example because
+  paho refused a publish and the retries were exhausted. `error` has the reason and the
+  requester logs the failure rather than reporting a complete 'catchup'.
+- **No metadata at all:** the responder does not support this protocol. The requester falls back
+  to the `startup_max_tries`/`startup_wait_before_retry` timeout and logs a warning that the
+  response ended without metadata.
+
+An incomplete response, after the responder retried the refused publish:
+
+```json
+{
+  "chunk": 3,
+  "record_count": 137,
+  "first_timestamp": 1700100000,
+  "last_timestamp": 1700140900,
+  "final": true,
+  "has_more": true,
+  "incomplete": true,
+  "error": "publish refused after 3 attempts: MQTT_ERR_QUEUE_SIZE"
+}
+```
+
+## Compatibility
+
+| Requester | Responder | Result |
+| --- | --- | --- |
+| Previous version | New | No metadata is requested, so none is sent. Unchanged. |
+| New | Previous version | No metadata is sent; 'catchup' ends on the timeout. `limit`, `end_timestamp` and `chunk` are ignored. |
+| New | New | 'catchup' ends on the final metadata message. |
+
+The `limit`, `end_timestamp` and `chunk` options need the responder to be upgraded; the
+requester logs what it asked for, and the records it receives show whether they were honoured.
+
+## Publish quality of service
+
+The metadata messages are published with the same `publish_qos` as the records. A QoS of 1 is
+recommended for a large 'catchup': a QoS of 0 has no acknowledgement to wait for, so the
+responder can only pace the records with `batch_size` and `batch_sleep`.
