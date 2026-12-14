@@ -316,13 +316,14 @@ class TestMQTTResponder(unittest.TestCase):
             mocks.logger.return_value.info.reset_mock()
             mocks.logger.return_value.error.reset_mock()
 
-            # A mapped level dispatches to the mapped logger method.
-            SUT._on_log(None, None, paho_mqtt.MQTT_LOG_ERR, msg)
+            # A mapped level dispatches to the mapped logger method. The wrapper passes
+            # (userdata, level, msg), having dropped paho's client.
+            SUT._on_log(None, paho_mqtt.MQTT_LOG_ERR, msg)
             mocks.logger.return_value.error.assert_called_once_with(
                 None, f'({SUT.config.client_id}) MQTT log: {msg}')
 
             # An unmapped level falls back to info instead of raising KeyError.
-            SUT._on_log(None, None, helpers.random_string(), msg)
+            SUT._on_log(None, helpers.random_string(), msg)
             mocks.logger.return_value.info.assert_called_once_with(
                 None, f'({SUT.config.client_id}) MQTT log: {msg}')
 

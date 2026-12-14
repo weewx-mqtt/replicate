@@ -300,13 +300,30 @@ class TestMQTTRequester(unittest.TestCase):
             mocks.logger.return_value.info.reset_mock()
             mocks.logger.return_value.error.reset_mock()
 
-            # A mapped level dispatches to the mapped logger method.
-            SUT._on_log(None, None, paho_mqtt.MQTT_LOG_ERR, msg)
+            # A mapped level dispatches to the mapped logger method. The wrapper passes
+            # (userdata, level, msg), having dropped paho's client.
+            SUT._on_log(None, paho_mqtt.MQTT_LOG_ERR, msg)
             mocks.logger.return_value.error.assert_called_once_with(None, f'({SUT.client_id}) MQTT log: {msg}')
 
             # An unmapped level falls back to info instead of raising KeyError.
-            SUT._on_log(None, None, helpers.random_string(), msg)
+            SUT._on_log(None, helpers.random_string(), msg)
             mocks.logger.return_value.info.assert_called_once_with(None, f'({SUT.client_id}) MQTT log: {msg}')
+
+    def test_log_mqtt_wires_the_paho_log_callback_only_when_enabled(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertNotEqual(SUT.mqtt_client.on_log, SUT._on_log)
+
+        config, _, _ = create_requester_config(requester_overrides={'log_mqtt': 'true'})
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertEqual(SUT.mqtt_client.on_log, SUT._on_log)
 
     def test_on_message(self):
         mock_engine = mock.Mock()

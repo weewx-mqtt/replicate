@@ -548,7 +548,7 @@ class MQTTResponder(weewx.engine.StdService):
             # paho's network thread must not die on a callback exception.
             self.logger.error(None, f"Subscribing failed with {type(exception)} and reason {exception}.")
 
-    def _on_log(self, _client, _userdata, level, msg):
+    def _on_log(self, _userdata, level, msg):
         self.mqtt_logger.get(level, self.logger.info)(None, f"({self.config.client_id}) MQTT log: {msg}")
 
     def _on_message(self, _userdata, msg):
@@ -1155,7 +1155,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             # paho's network thread must not die on a callback exception.
             self.logger.error(None, f"Subscribing failed with {type(exception)} and reason {exception}.")
 
-    def _on_log(self, _client, _userdata, level, msg):
+    def _on_log(self, _userdata, level, msg):
         self.mqtt_logger.get(level, self.logger.info)(None, f"({self.config.client_id}) MQTT log: {msg}")
 
     def _on_message(self, _userdata, msg):

@@ -64,6 +64,15 @@ class TestMQTTClient(unittest.TestCase):
             None, f"Disconnected with result code 7, {user.mqttreplicate.paho.mqtt.client.error_string(7)}")
         mock_logger.info.assert_not_called()
 
+    def test_the_log_callback_drops_the_client(self):
+        SUT, _, _ = self._make_client()
+        callback = mock.Mock()
+        SUT.on_log = callback
+
+        SUT._client_on_log(None, 'userdata', 'level', 'message')
+
+        callback.assert_called_once_with('userdata', 'level', 'message')
+
     def test_credentials_are_applied_to_the_client(self):
         SUT, _, _ = self._make_client()
 
