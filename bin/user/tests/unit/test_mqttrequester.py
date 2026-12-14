@@ -194,7 +194,8 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(list(SUT.genStartupRecords(0)), records)
 
             messages = [call[0][1] for call in mocks.logger().info.call_args_list]
-            self.assertTrue(any("Received 2 'catchup' records" in message for message in messages))
+            self.assertTrue(any("Startup catchup finished: received 2 'catchup' records" in message
+                                for message in messages))
             # The mock responder sent no metadata, so the retry timeout ended the wait.
             self.assertTrue(any('ended without the final metadata' in message
                                 for message in messages))
@@ -514,7 +515,7 @@ class TestMQTTRequester(unittest.TestCase):
             message = mocks.logger.return_value.info.call_args[0][1]
             self.assertIn(f'Response metadata for {instance_name}', message)
             self.assertIn('2 records', message)
-            self.assertIn('final: True', message)
+            self.assertIn('catchup complete', message)
 
     def test_on_message_metadata_ends_the_catchup(self):
         mock_engine = mock.Mock()
@@ -523,7 +524,7 @@ class TestMQTTRequester(unittest.TestCase):
                  'last_timestamp': 2, 'final': True}
         checkpoint = dict(final, chunk=2, final=False)
 
-        with patched_requester():
+        with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
 
@@ -532,6 +533,8 @@ class TestMQTTRequester(unittest.TestCase):
             # A checkpoint does not end the request; the final metadata clears exactly one.
             process(SUT, instance_name, checkpoint, 'metadata')
             self.assertEqual(SUT.pending_catchup, {instance_name: 2})
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('progress checkpoint' in message for message in messages))
 
             process(SUT, instance_name, final, 'metadata')
             self.assertEqual(SUT.pending_catchup, {instance_name: 1})
@@ -685,14 +688,16 @@ class TestMQTTRequester(unittest.TestCase):
         metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
                     'last_timestamp': 1700000000, 'final': True, 'has_more': True}
 
-        with patched_requester():
+        with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
             SUT.pending_catchup = {instance_name: 1}
 
             process(SUT, instance_name, metadata, 'metadata')
 
-            # The catchup is still running, so the startup wait must not be released.
+            # The response is complete but the catchup is not, and the log says so.
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('more to come' in message for message in messages))
             self.assertEqual(SUT.pending_catchup, {instance_name: 1})
             self.assertEqual(SUT.catchup_continuation, {instance_name: 1700000001})
             self.assertTrue(SUT.data_queue.empty())

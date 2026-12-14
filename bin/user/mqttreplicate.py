@@ -1215,7 +1215,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{record_count} records, "
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
                          f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
-                         f"final: {to_bool(metadata.get('final', False))}.")
+                         f"{self._metadata_state(metadata)}.")
         if self.data_bindings[data_binding]['type'] == 'main':
             self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
         if to_bool(metadata.get('final', False)):
@@ -1223,6 +1223,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if to_bool(metadata.get('incomplete', False)):
             self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
                               f"{metadata.get('error')}.")
+
+    @staticmethod
+    def _metadata_state(metadata):
+        ''' What a metadata message means, in words that do not borrow protocol field names. '''
+        if not to_bool(metadata.get('final', False)):
+            return 'progress checkpoint'
+        if to_bool(metadata.get('has_more', False)):
+            return 'more to come'
+        return 'catchup complete'
 
     def _finish_or_continue(self, data_binding, metadata):
         ''' End the catchup, or remember where the next window starts.
@@ -1319,11 +1328,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             record_count += 1
             # ToDo: Make configurable
             if record_count % 1000 == 0:
-                self.logger.info(None, f"Received {record_count} 'catchup' records, {weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
+                self.logger.info(None, f"Received {record_count} 'catchup' records so far, "
+                                 f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
             yield record
 
         # ToDo: decided what to do when record_count is 0
-        self.logger.info(None, f"Received {record_count} 'catchup' records, "
+        self.logger.info(None, f"Startup catchup finished: received {record_count} 'catchup' records, "
                          f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}"
                          f"{self._reported_catchup_count()}")
 
