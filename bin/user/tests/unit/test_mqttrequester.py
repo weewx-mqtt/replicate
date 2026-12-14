@@ -993,6 +993,54 @@ class TestMQTTRequester(unittest.TestCase):
             messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
             self.assertTrue(any('Error 4' in message for message in messages))
 
+    def test_a_timed_out_catchup_releases_its_held_records_and_is_forgotten(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        record = {'dateTime': 200}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_continuation = {instance_name: 150}
+            SUT.catchup_start = {instance_name: 100}
+            SUT.catchup_end = {instance_name: 190}
+            SUT.latest_record = {instance_name: 100}
+            SUT.held_records = {instance_name: [record]}
+
+            SUT._log_catchup_timeout(True)
+
+            # The live record is stored, and no sentinel follows: the wait has given up.
+            self.assertEqual(SUT.data_queue.put.call_args_list, [mock.call((200, record))])
+            self.assertEqual(SUT.pending_catchup, {})
+            self.assertEqual(SUT.catchup_continuation, {})
+            self.assertEqual(SUT.catchup_start, {})
+            self.assertEqual(SUT.catchup_end, {})
+            self.assertEqual(SUT.held_records, {})
+
+    def test_shutdown_drops_the_held_records_of_an_unfinished_catchup(self):
+        mock_engine = mock.Mock()
+        config, instance_name, primary_name = create_requester_config()
+        record = {'dateTime': 200}
+
+        with patched_requester(log_direct=True) as mocks:
+            mock_db_manager = mock.Mock()
+            mocks.manager.open_manager.return_value = mock_db_manager
+
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            binding = f'{instance_name}/{primary_name}'
+            SUT.pending_catchup = {binding: 1}
+            SUT.held_records = {binding: [record]}
+
+            SUT.closePort()
+
+            # Writing the record would move MAX(dateTime) past the backfill, so the next startup
+            # would not ask for it; dropping it leaves the request to start at the backfill.
+            self.assertTrue(SUT.data_queue.empty())
+            mock_db_manager.addRecord.assert_not_called()
+            self.assertEqual(SUT.held_records, {})
+
     def test_a_timeout_says_how_far_the_catchup_got(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

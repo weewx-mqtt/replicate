@@ -1500,6 +1500,19 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                             for name in sorted(self.pending_catchup))
         self.logger.info(None, f'The catchup response ended without the final metadata from '
                          f'{details}; {reason}.')
+        self._abandon_catchup()
+
+    def _abandon_catchup(self):
+        ''' Forget every unfinished catchup once the retry wait has given up.
+
+        Held live records are released so a stalled or old responder does not keep them in
+        memory for ever. The sentinel is not queued: the wait that would read it has ended. '''
+        for data_binding in list(self.pending_catchup):
+            self._release_held_records(data_binding)
+        self.pending_catchup.clear()
+        self.catchup_continuation.clear()
+        self.catchup_start.clear()
+        self.catchup_end.clear()
 
     def genLoopPackets(self):
         while True:
@@ -1523,6 +1536,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.mqtt_client.loop_stop()
         # No callback can enqueue now; process what arrived while shutting down.
         self._process_messages()
+        # An unfinished catchup drops its held live records. Writing them would move the newest
+        # stored record past the backfill, hiding the gap from the next startup.
+        self.held_records.clear()
         for _, data_binding in self.data_bindings.items():
             if data_binding['dbmanager']:
                 data_binding['dbmanager'].close()
