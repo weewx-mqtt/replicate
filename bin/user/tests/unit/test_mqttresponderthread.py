@@ -216,7 +216,8 @@ class TestMQTTResponderThread(unittest.TestCase):
                                   'last_timestamp': record['dateTime'],
                                   'final': True,
                                   'has_more': False,
-                                  'incomplete': False})
+                                  'incomplete': False,
+                                  'responder_version': user.mqttreplicate.VERSION})
                 self.assertEqual(metadata_call[1]['properties'].UserProperty,
                                  [('data_binding', data['data_binding']),
                                   ('message_type', 'metadata')])

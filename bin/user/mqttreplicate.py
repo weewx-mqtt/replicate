@@ -856,7 +856,8 @@ class MQTTResponderThread(threading.Thread):
                     'last_timestamp': summary.last_timestamp,
                     'final': final,
                     'has_more': summary.has_more if final else False,
-                    'incomplete': summary.incomplete}
+                    'incomplete': summary.incomplete,
+                    'responder_version': VERSION}
         if summary.error:
             metadata['error'] = summary.error
         if self._timestamps_requested(data):
@@ -1049,6 +1050,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_start = {}
         # The end of the request, when it was addressed to a range rather than 'everything'.
         self.catchup_end = {}
+        # The version of the responder that answered, per binding.
+        self.responder_versions = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1219,6 +1222,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
                          f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
                          f"{self._metadata_state(metadata)}.")
+        version = metadata.get('responder_version')
+        if version and self.responder_versions.get(data_binding) != version:
+            self.responder_versions[data_binding] = version
+            self.logger.info(None, f"Responder for {data_binding} is version {version}.")
         if self.data_bindings[data_binding]['type'] == 'main':
             self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
         if to_bool(metadata.get('final', False)):
@@ -1426,7 +1433,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if not stop_on_catchup_complete:
             return
         self.logger.info(None, 'The catchup response ended without the final metadata from '
-                         f'{", ".join(sorted(self.pending_catchup))}.')
+                         f'{", ".join(sorted(self.pending_catchup))}; the responder may be an older release.')
 
     def genLoopPackets(self):
         while True:

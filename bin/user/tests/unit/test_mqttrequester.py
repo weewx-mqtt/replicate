@@ -762,6 +762,23 @@ class TestMQTTRequester(unittest.TestCase):
             # The next window's start is what the following window has to beat.
             self.assertEqual(SUT.catchup_start, {instance_name: 1700000001})
 
+    def test_on_message_metadata_logs_the_responder_version_once(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': True, 'responder_version': '9.9.9'}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            process(SUT, instance_name, metadata, 'metadata')
+            process(SUT, instance_name, metadata, 'metadata')
+
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertEqual(sum('Responder for ' in message for message in messages), 1)
+            self.assertTrue(any('is version 9.9.9' in message for message in messages))
+
     def test_on_message_metadata_logs_an_incomplete_response(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

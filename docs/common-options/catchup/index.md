@@ -99,11 +99,15 @@ The metadata payload is a JSON object.
 | `has_more` | `true` when the responder stopped at a limit and more records remain; set on the final message. |
 | `incomplete` | `true` when the response could not be published in full; `error` then has the reason. |
 | `error` | The reason the response is incomplete; present only when `incomplete` is `true`. |
+| `responder_version` | The extension version of the responder that sent this message. |
 | `timestamps` | The `dateTime` of every record this message covers, when `timestamps` was requested. |
 
 Each metadata message describes the records it covers, not the response as a whole. A requester
 that wants the total adds `record_count` across the messages, but it already knows the total from
 the records it received.
+
+The requester logs the first `responder_version` it sees for each binding, so the log records which
+build answered and when it changed.
 
 A response always ends with exactly one metadata message, including a response with no records.
 That is what lets the requester tell "there is nothing new" from "the responder is still
@@ -124,7 +128,8 @@ A response with records, with the default options. One message ends the whole re
   "last_timestamp": 1700086500,
   "final": true,
   "has_more": false,
-  "incomplete": false
+  "incomplete": false,
+  "responder_version": "1.4.0"
 }
 ```
 
@@ -138,7 +143,8 @@ A response with no records. This is how the requester learns that it is already 
   "last_timestamp": null,
   "final": true,
   "has_more": false,
-  "incomplete": false
+  "incomplete": false,
+  "responder_version": "1.4.0"
 }
 ```
 
@@ -154,7 +160,8 @@ second ends the response:
   "final": false,
   "has_more": false,
   "incomplete": false,
-  "timestamps": [1700000100, 1700000400, 1700000700]
+  "timestamps": [1700000100, 1700000400, 1700000700],
+  "responder_version": "1.4.0"
 }
 ```
 
@@ -167,7 +174,8 @@ second ends the response:
   "final": true,
   "has_more": false,
   "incomplete": false,
-  "timestamps": [1700001000]
+  "timestamps": [1700001000],
+  "responder_version": "1.4.0"
 }
 ```
 
@@ -182,7 +190,8 @@ waiting:
   "last_timestamp": 1700299900,
   "final": true,
   "has_more": true,
-  "incomplete": false
+  "incomplete": false,
+  "responder_version": "1.4.0"
 }
 ```
 
@@ -232,7 +241,8 @@ An incomplete response, after the responder retried the refused publish:
   "final": true,
   "has_more": false,
   "incomplete": true,
-  "error": "publish refused after 3 attempts"
+  "error": "publish refused after 3 attempts",
+  "responder_version": "1.4.0"
 }
 ```
 
