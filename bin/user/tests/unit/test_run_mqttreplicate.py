@@ -92,6 +92,20 @@ class TestRunMQTTReplicate(unittest.TestCase):
     def test_gap_detection_of_an_empty_sequence(self):
         self.assertEqual(list(user.run_mqttreplicate.find_gaps([], 300)), [])
 
+    def test_gap_requests_cover_the_missing_slots(self):
+        # One missing slot after 0 is 300; the record after the hole is at 600.
+        self.assertEqual(user.run_mqttreplicate.gap_requests([(0, 1)], 300), [(0, 300)])
+
+    def test_gap_requests_end_at_the_last_missing_slot(self):
+        self.assertEqual(user.run_mqttreplicate.gap_requests([(600, 2)], 300), [(600, 1200)])
+
+    def test_gap_requests_keep_the_gap_order(self):
+        self.assertEqual(user.run_mqttreplicate.gap_requests([(0, 1), (900, 1)], 300),
+                         [(0, 300), (900, 1200)])
+
+    def test_gap_requests_of_no_gaps(self):
+        self.assertEqual(user.run_mqttreplicate.gap_requests([], 300), [])
+
     def test_binding_names_skips_the_tls_section(self):
         requester = configobj.ConfigObj({
             'host': 'localhost',

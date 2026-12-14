@@ -123,6 +123,14 @@ def scan_archive(manager, interval, tolerance=0):
     return total, gaps
 
 
+def gap_requests(gaps, interval):
+    """ Return the (start, end) request ranges that fill the gaps.
+
+    'start' is the record before the hole, which the responder's genBatchRecords() excludes, and
+    'end' is the last missing slot, which it includes. """
+    return [(previous, previous + missing * interval) for previous, missing in gaps]
+
+
 def find_gaps(timestamps, interval, tolerance=0):
     """ Yield (previous, missing) for each gap in an ascending sequence of archive timestamps.
 
