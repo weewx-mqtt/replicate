@@ -44,6 +44,22 @@ def catchup_options(options):
     return applied
 
 
+def find_gaps(timestamps, interval, tolerance=0):
+    """ Yield (previous, missing) for each gap in an ascending sequence of archive timestamps.
+
+    'missing' is the number of archive intervals absent after 'previous'. A step of at most
+    'interval + tolerance' is not a gap, so an extension that writes off-interval records does
+    not look like one.
+    """
+    previous = None
+    for timestamp in timestamps:
+        if previous is not None:
+            step = timestamp - previous
+            if step > interval + tolerance:
+                yield previous, step // interval - 1
+        previous = timestamp
+
+
 if __name__ == '__main__':
     typical_install_locations = {
         'pip': {

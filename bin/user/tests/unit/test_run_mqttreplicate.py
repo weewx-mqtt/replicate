@@ -60,5 +60,26 @@ class TestRunMQTTReplicate(unittest.TestCase):
                           'chunk': '25',
                           'metadata_timestamps': 'true'})
 
+    def test_gap_detection_finds_nothing_in_a_regular_sequence(self):
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 300, 600], 300)), [])
+
+    def test_gap_detection_counts_the_missing_intervals(self):
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 600], 300)), [(0, 1)])
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 900], 300)), [(0, 2)])
+
+    def test_gap_detection_reports_each_gap(self):
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 300, 900, 1200], 300)),
+                         [(300, 1)])
+
+    def test_gap_detection_honours_the_tolerance(self):
+        # A record that is off the interval is not a hole.
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 360], 300, tolerance=60)), [])
+
+    def test_gap_detection_ignores_a_sequence_that_goes_backwards(self):
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([900, 300], 300)), [])
+
+    def test_gap_detection_of_an_empty_sequence(self):
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([], 300)), [])
+
 if __name__ == '__main__':
     helpers.run_tests()
