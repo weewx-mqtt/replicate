@@ -613,6 +613,89 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertIn('2 records', message)
             self.assertIn('catchup complete', message)
 
+    def test_a_catchup_completion_drops_the_live_records_it_covered(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        final = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1,
+                 'last_timestamp': 100, 'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.latest_record = {instance_name: 100}
+            SUT.held_records = {instance_name: [{'dateTime': 50}, {'dateTime': 100}]}
+
+            process(SUT, instance_name, final, 'metadata', topic=SUT.config.response_topic)
+
+            # The sentinel still goes out, but neither duplicate is stored.
+            SUT.data_queue.put.assert_called_once_with(user.mqttreplicate.CATCHUP_COMPLETE)
+            self.assertEqual(SUT.held_records, {})
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertFalse(any('Released' in message for message in messages))
+
+    def test_a_live_record_newer_than_the_catchup_is_stored_when_it_ends(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        final = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1,
+                 'last_timestamp': 100, 'final': True}
+        record = {'dateTime': 200}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.latest_record = {instance_name: 100}
+            SUT.held_records = {instance_name: [record, {'dateTime': 50}]}
+
+            process(SUT, instance_name, final, 'metadata', topic=SUT.config.response_topic)
+
+            # The newer record first, then the sentinel that ends the startup catchup.
+            self.assertEqual(SUT.data_queue.put.call_args_list, [
+                mock.call((record['dateTime'], record)),
+                mock.call(user.mqttreplicate.CATCHUP_COMPLETE),
+            ])
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any(f'Released 1 live records for {instance_name}' in message
+                                for message in messages))
+
+    def test_a_startup_catchup_yields_the_released_live_record_before_it_ends(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        final = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1,
+                 'last_timestamp': 100, 'final': True}
+        record = {'dateTime': 200}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.latest_record = {instance_name: 100}
+            SUT.held_records = {instance_name: [record]}
+
+            process(SUT, instance_name, final, 'metadata', topic=SUT.config.response_topic)
+            records = list(SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True))
+
+            self.assertEqual(records, [record])
+
+    def test_a_released_secondary_record_is_written(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        db_manager = mock.Mock()
+        record = {'dateTime': 200}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': db_manager, 'type': 'secondary'}}
+            SUT.latest_record = {instance_name: 100}
+            SUT.held_records = {instance_name: [record]}
+
+            SUT._release_held_records(instance_name)
+
+            db_manager.addRecord.assert_called_once_with(record)
+
     def test_on_message_metadata_ends_the_catchup(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

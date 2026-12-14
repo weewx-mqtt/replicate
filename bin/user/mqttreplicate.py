@@ -1228,6 +1228,25 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ''' Keep a live archive record until the binding's catchup ends. '''
         self.held_records.setdefault(data_binding, []).append(record)
 
+    def _release_held_records(self, data_binding):
+        ''' Store the held live records the catchup did not cover; drop the duplicates.
+
+        A record at or below the newest accepted one is one the backfill already wrote; anything
+        newer was produced after the responder's last record (or beyond the catchup's end). '''
+        held = self.held_records.pop(data_binding, None)
+        if not held:
+            return
+        latest = self.latest_record.get(data_binding)
+        released = 0
+        for record in sorted(held, key=lambda held_record: held_record['dateTime']):
+            if latest is not None and record['dateTime'] <= latest:
+                continue
+            self._store_record(data_binding, record)
+            released += 1
+        if released:
+            self.logger.info(None, f'Released {released} live records for {data_binding} '
+                             'that the catchup did not cover.')
+
     def _store_record(self, data_binding, record):
         ''' Send one replicated record to its destination, noting it as the newest accepted. '''
         self.latest_record[data_binding] = record['dateTime']
@@ -1333,6 +1352,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         del self.pending_catchup[data_binding]
         self.window_records.pop(data_binding, None)
         self.catchup_records.pop(data_binding, None)
+        self._release_held_records(data_binding)
         if not self.pending_catchup:
             # Wake the driver thread rather than let it wait out the retry timeout.
             self.data_queue.put(CATCHUP_COMPLETE)
