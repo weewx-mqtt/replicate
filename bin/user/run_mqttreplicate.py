@@ -95,6 +95,78 @@ def scan_binding(config_dict, secondary_name, interval, tolerance=0):
         manager.close()
 
 
+def format_fix_report(name, gaps, interval, max_gaps=10):
+    """ The plan lines for one binding's gaps. """
+    if not gaps:
+        return [f'{name}: no gaps, nothing to request.']
+
+    missing = sum(count for _previous, count in gaps)
+    lines = [f'{name}: {len(gaps)} gaps, {missing} records to request.']
+    for start, end in gap_requests(gaps, interval)[:max_gaps]:
+        lines.append(f'  request {format_timestamp(start)} -> {format_timestamp(end)}')
+    if len(gaps) > max_gaps:
+        lines.append(f'  ... {len(gaps) - max_gaps} more')
+    return lines
+
+
+def request_gaps(requester, name, ranges, qos, topic):
+    """ Ask the responder for each range; return how many ranges were requested. """
+    for start, end in ranges:
+        requester.request_records(name, qos, topic, start, end_timestamp=end)
+    return len(ranges)
+
+
+def store_records(manager, records):
+    """ Store archive records; return how many were stored. """
+    stored = 0
+    for record in records:
+        manager.addRecord(record)
+        stored += 1
+    return stored
+
+
+def scan_plan(config_dict, requester_section, interval, options):
+    """ Scan the selected bindings and print the repair plan.
+
+    Returns (plans, failed): plans is a list of (name, gaps), failed says whether a binding could
+    not be scanned. """
+    plans = []
+    failed = False
+    for instance, binding_name, secondary_name in binding_names(requester_section, options.binding):
+        name = f'{instance}/{binding_name}'
+        try:
+            _total, gaps = scan_binding(config_dict, secondary_name, interval, options.tolerance)
+        except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+            print(f'{name}: could not be scanned: {type(exception).__name__}: {exception}')
+            failed = True
+            continue
+
+        for line in format_fix_report(name, gaps, interval, options.max_gaps):
+            print(line)
+        if gaps:
+            plans.append((name, gaps))
+    return plans, failed
+
+
+def fill_gaps(fixer, plans, interval):
+    """ Request every gap and store the main records; return how many were stored. """
+    for name, gaps in plans:
+        request_gaps(fixer, name, gap_requests(gaps, interval),
+                     fixer.config.publish_qos, fixer.data_bindings[name]['request_topic'])
+
+    main_manager = fixer.data_bindings[fixer.main_data_binding]['dbmanager']
+    return store_records(main_manager, fixer.genStartupRecords(None))
+
+
+def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None):
+    """ Re-scan the selected bindings; return {name: number of gaps left}. """
+    remaining = {}
+    for instance, binding_name, secondary_name in binding_names(requester_section, only):
+        _total, gaps = scan_binding(config_dict, secondary_name, interval, tolerance)
+        remaining[f'{instance}/{binding_name}'] = len(gaps)
+    return remaining
+
+
 def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-many-positional-arguments
                         name, secondary_name, interval, tolerance, max_gaps):
     """ Scan one binding and print its report. Returns (gaps found, scan failed). """
@@ -205,6 +277,27 @@ if __name__ == '__main__':
                                help='Ask for a progress message every N records.')
         subparser.add_argument('--metadata-timestamps', action='store_true',
                                help='Ask for every record timestamp in the progress messages.')
+
+        return subparser
+
+    def fix_options(parser):
+        ''' Setup parser when filling the gaps in the replicated databases. '''
+        subparser = parser.add_parser('fix',
+                                      description='Fill the gaps in the replicated databases.',
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+
+        common_options(subparser)
+
+        subparser.add_argument('--binding',
+                               help="Only fix this instance/binding, for example weather/wx_binding.")
+        subparser.add_argument('--interval', type=int,
+                               help='The archive interval in seconds. Defaults to archive_interval.')
+        subparser.add_argument('--tolerance', type=int, default=0,
+                               help='Seconds an interval may be stretched without being a gap.')
+        subparser.add_argument('--max-gaps', type=int, default=10,
+                               help='The number of gaps to report for each binding.')
+        subparser.add_argument('--dry-run', action='store_true',
+                               help='Report the requests without making them.')
 
         return subparser
 
@@ -332,6 +425,35 @@ if __name__ == '__main__':
 
         mqtt_requester.closePort()
 
+    def run_fix(options, config_dict, engine):
+        ''' Fill the gaps in the replicated archives. Returns the exit status. '''
+        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+        import mqttreplicate
+        import weeutil.weeutil
+        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+
+        requester_section = config_dict['MQTTReplicate']['Requester']
+        interval = options.interval or weeutil.weeutil.to_int(requester_section.get('archive_interval', 300))
+
+        plans, failed = scan_plan(config_dict, requester_section, interval, options)
+        if failed:
+            return 2
+        if not plans or options.dry_run:
+            return 0
+
+        fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False)
+        try:
+            stored = fill_gaps(fixer, plans, interval)
+        finally:
+            fixer.closePort()
+        print(f'Stored {stored} archive records.')
+
+        remaining = remaining_gaps(config_dict, requester_section, interval,
+                                   options.tolerance, options.binding)
+        for name, count in remaining.items():
+            print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
+        return 1 if any(remaining.values()) else 0
+
     def run_holes(options, config_dict):
         ''' Report the gaps in each replicated archive. Returns the exit status. '''
         # Need to setup python path before importing - pylint: disable=import-outside-toplevel
@@ -371,6 +493,7 @@ if __name__ == '__main__':
         _ = requester_options(subparsers)
         _ = responder_options(subparsers)
         _ = holes_options(subparsers)
+        _ = fix_options(subparsers)
 
         options = arg_parser.parse_args()
         locations = process_locations(options)
@@ -386,6 +509,8 @@ if __name__ == '__main__':
 
         engine = weewx.engine.DummyEngine(config_dict)
 
+        if options.command == 'fix':
+            return run_fix(options, config_dict, engine)
         if options.command == 'requester':
             run_requester(options, config_dict, engine)
             return 0

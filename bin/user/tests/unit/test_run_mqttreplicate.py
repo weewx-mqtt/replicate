@@ -178,6 +178,85 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertIn('after ', lines[1])
         self.assertEqual(lines[2], '  ... 1 more')
 
+    def test_fix_report_for_a_binding_without_gaps(self):
+        self.assertEqual(user.run_mqttreplicate.format_fix_report('weather/wx_binding', [], 300),
+                         ['weather/wx_binding: no gaps, nothing to request.'])
+
+    def test_fix_report_lists_the_requests(self):
+        lines = user.run_mqttreplicate.format_fix_report(
+            'weather/wx_binding', [(0, 1), (900, 2)], 300, max_gaps=1)
+
+        self.assertEqual(lines[0], 'weather/wx_binding: 2 gaps, 3 records to request.')
+        self.assertIn('request ', lines[1])
+        self.assertEqual(lines[2], '  ... 1 more')
+
+    def test_gap_requests_are_sent_for_each_range(self):
+        requester = mock.Mock()
+
+        count = user.run_mqttreplicate.request_gaps(
+            requester, 'weather/wx_binding', [(0, 300), (900, 1200)], 1, 'request/topic')
+
+        self.assertEqual(count, 2)
+        self.assertEqual(requester.request_records.call_args_list, [
+            mock.call('weather/wx_binding', 1, 'request/topic', 0, end_timestamp=300),
+            mock.call('weather/wx_binding', 1, 'request/topic', 900, end_timestamp=1200),
+        ])
+
+    def test_storing_the_records(self):
+        manager = mock.Mock()
+
+        stored = user.run_mqttreplicate.store_records(
+            manager, [{'dateTime': 1000}, {'dateTime': 1300}])
+
+        self.assertEqual(stored, 2)
+        self.assertEqual(manager.addRecord.call_args_list,
+                         [mock.call({'dateTime': 1000}), mock.call({'dateTime': 1300})])
+
+    def test_the_plan_selects_the_bindings_with_gaps(self):
+        requester = configobj.ConfigObj({
+            'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
+        })
+
+        options = SimpleNamespace(tolerance=0, max_gaps=10, binding=None)
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               return_value=(4, [(600, 1)])):
+            with mock.patch('builtins.print'):
+                plans, failed = user.run_mqttreplicate.scan_plan({}, requester, 300, options)
+
+        self.assertEqual(plans, [('weather/wx_binding', [(600, 1)])])
+        self.assertFalse(failed)
+
+    def test_the_plan_reports_an_unscannable_binding(self):
+        requester = configobj.ConfigObj({
+            'weather': {'cmon_binding': {'secondary_data_binding': 'secondary_cmon_binding'}},
+        })
+
+        options = SimpleNamespace(tolerance=0, max_gaps=10, binding=None)
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               side_effect=ModuleNotFoundError('user.cmon')):
+            with mock.patch('builtins.print'):
+                plans, failed = user.run_mqttreplicate.scan_plan({}, requester, 300, options)
+
+        self.assertEqual(plans, [])
+        self.assertTrue(failed)
+
+    def test_the_remaining_gaps_count_per_binding(self):
+        requester = configobj.ConfigObj({
+            'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
+        })
+
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               return_value=(10, [(600, 1), (900, 2)])):
+            remaining = user.run_mqttreplicate.remaining_gaps({}, requester, 300, 0)
+
+        self.assertEqual(remaining, {'weather/wx_binding': 2})
+
+    def test_fix_help(self):
+        result = self.run_standalone('fix', '--help')
+        self.assertIn('Fill the gaps in the replicated databases.', result.stdout)
+        for option in ('--binding', '--interval', '--tolerance', '--max-gaps', '--dry-run'):
+            self.assertIn(option, result.stdout)
+
     def test_holes_help(self):
         result = self.run_standalone('holes', '--help')
         self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
