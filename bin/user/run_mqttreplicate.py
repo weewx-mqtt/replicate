@@ -49,6 +49,10 @@ TLS_SECTION = 'tls'
 # The records between progress lines when the requester sets no 'limit'.
 PROGRESS_RECORDS = 1000
 
+# The records written per transaction. A commit per record is slow enough to dominate a large
+# repair, and 200 is the chunk that WeeWX's addRecord commits internally anyway.
+STORE_BATCH = 200
+
 
 def binding_names(requester_section, only=None):
     """ Yield (instance, binding, secondary data binding) from the requester configuration.
@@ -143,15 +147,28 @@ def request_gaps(requester, name, ranges, qos, topic):
     return len(ranges)
 
 
-def store_gap(manager, records, missing, progress_every):
-    """ Store one gap's records, reporting the progress; return how many were stored. """
+def store_gap(manager, records, missing, progress_every, batch_size=STORE_BATCH):
+    """ Store one gap's records, reporting the progress; return how many were stored.
+
+    'batch_size' records go into each transaction, and the progress is reported once a batch
+    crosses a multiple of 'progress_every'. """
     started = time.time()
     stored = 0
+    reported = 0
+    batch = []
     for record in records:
-        manager.addRecord(record)
-        stored += 1
-        if stored % progress_every == 0:
+        batch.append(record)
+        if len(batch) < batch_size:
+            continue
+        manager.addRecord(batch, log_success=False)
+        stored += len(batch)
+        batch = []
+        if stored - reported >= progress_every:
+            reported = stored
             print(format_progress(stored, missing, record['dateTime'], time.time() - started))
+    if batch:
+        manager.addRecord(batch, log_success=False)
+        stored += len(batch)
     return stored
 
 

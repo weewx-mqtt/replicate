@@ -94,6 +94,8 @@ continuation per binding, so two requests for the same binding at once would ove
 
 The main binding's records are stored by the command itself, because there is no engine to store
 them; the secondary bindings' records are written by the driver while it processes the responses.
+They are written one transaction per batch of 200, not one per record, which is what lets a
+million-record gap finish in hours rather than days.
 A gap that takes many windows reports its progress while it runs: every `limit` records (or every
 1000 when `limit` is 0) it prints the count, the last record stored, the rate and the time left.
 

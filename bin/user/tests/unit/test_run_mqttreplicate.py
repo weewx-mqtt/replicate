@@ -216,26 +216,29 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(line, '  stored 250 of 1000 (25%), at '
                                f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s, 2m 30s left.')
 
+    def test_a_gap_is_stored_one_batch_per_transaction(self):
+        manager = mock.Mock()
+        records = [{'dateTime': 1000 + index * 300} for index in range(5)]
+
+        with mock.patch('builtins.print'):
+            stored = user.run_mqttreplicate.store_gap(manager, iter(records), 5, 1000, batch_size=2)
+
+        self.assertEqual(stored, 5)
+        self.assertEqual(manager.addRecord.call_args_list,
+                         [mock.call(records[0:2], log_success=False),
+                          mock.call(records[2:4], log_success=False),
+                          mock.call(records[4:5], log_success=False)])
+
     def test_a_long_gap_reports_its_progress(self):
-        fixer = mock.Mock()
-        fixer.config.publish_qos = 1
-        fixer.config.limit = 2
-        fixer.config.startup_max_tries = 2
-        fixer.config.startup_wait_before_retry = 10
-        fixer.main_data_binding = 'weather/wx_binding'
-        fixer.data_bindings = {'weather/wx_binding': {'request_topic': 'request/topic',
-                                                      'dbmanager': mock.Mock()}}
-        fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}, {'dateTime': 2},
-                                                      {'dateTime': 3}])]
+        manager = mock.Mock()
+        records = [{'dateTime': 1000 + index * 300} for index in range(5)]
 
         with mock.patch('builtins.print') as mock_print:
-            stored = user.run_mqttreplicate.fill_gaps(
-                fixer, [('weather/wx_binding', [(0, 3)])], 300)
+            user.run_mqttreplicate.store_gap(manager, iter(records), 10, 2, batch_size=2)
 
-        self.assertEqual(stored, 3)
         self.assertEqual(mock_print.call_count, 2)
-        self.assertIn('stored 2 of 3 (67%)', mock_print.call_args_list[0][0][0])
-        self.assertIn('stored 3 of 3', mock_print.call_args_list[1][0][0])
+        self.assertIn('stored 2 of 10 (20%)', mock_print.call_args_list[0][0][0])
+        self.assertIn('stored 4 of 10 (40%)', mock_print.call_args_list[1][0][0])
 
     def test_the_fix_fills_one_gap_at_a_time(self):
         fixer = mock.Mock()

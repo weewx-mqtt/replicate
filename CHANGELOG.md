@@ -44,7 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   re-scan that reports what is left. It runs offline, and `--dry-run` prints the plan without
   requesting anything. A gap that spans many windows reports its progress as it goes: every
   `limit` records (or every 1000 when `limit` is 0) it prints the count, the last record stored,
-  the rate and the time left.
+  the rate and the time left. The records are written one transaction per batch of 200 instead of
+  one per record, which is what makes a repair of a million records practical.
 - `run_mqttreplicate.py holes` scans the replicated archives for gaps. It reports the record count,
   the gaps and the missing intervals for each binding, and exits 1 when a binding has gaps (2 when
   one could not be scanned). It is read-only and needs only the configuration.
