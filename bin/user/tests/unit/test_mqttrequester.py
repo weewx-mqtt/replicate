@@ -231,7 +231,8 @@ class TestMQTTRequester(unittest.TestCase):
 
             self.assertEqual(list(SUT.genArchiveRecords(0)), records)
 
-            self.assertEqual(mocks.logger().info.call_count, 1)
+            # The request at construction, and the first message the broker delivered.
+            self.assertEqual(mocks.logger().info.call_count, 2)
 
     def test_on_connect(self):
         mock_engine = mock.Mock()
@@ -855,6 +856,23 @@ class TestMQTTRequester(unittest.TestCase):
 
             message = mocks.logger.return_value.info.call_args[0][1]
             self.assertIn(f'{instance_name} after 7 records', message)
+            self.assertIn('messages received', message)
+
+    def test_the_first_message_from_the_broker_is_logged(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            message = create_message(instance_name, {'dateTime': 1})
+
+            SUT._on_message(None, message)
+            SUT._on_message(None, message)
+
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertEqual(sum('First message from the broker' in entry for entry in messages), 1)
+            self.assertEqual(SUT.messages_received, 2)
 
     def test_on_message_metadata_logs_the_responder_version_once(self):
         mock_engine = mock.Mock()
