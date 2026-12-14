@@ -1061,6 +1061,13 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_records = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
+        # Live archive records held while their binding catches up. They are written only once
+        # the catchup ends, so MAX(dateTime) stays at the backfill position and an interrupted
+        # catchup can resume there.
+        self.held_records = {}
+        # The newest dateTime accepted for each binding, so released holds know what the
+        # catchup already covered.
+        self.latest_record = {}
 
         # paho's network loop owns the first connection and every reconnect.
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
@@ -1208,14 +1215,27 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 self.window_records[data_binding] = self.window_records.get(data_binding, 0) + 1
                 self.catchup_records[data_binding] = self.catchup_records.get(data_binding, 0) + 1
 
-            if self.data_bindings[data_binding]['type'] == 'main':
-                # For all records from the 'main' db, create an archive_record
-                self.data_queue.put((record['dateTime'], record))
-            else:
-                self._write_record(data_binding, record)
+            if msg.topic == self.config.archive_topic and data_binding in self.pending_catchup:
+                self._hold_record(data_binding, record)
+                return
+
+            self._store_record(data_binding, record)
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
+
+    def _hold_record(self, data_binding, record):
+        ''' Keep a live archive record until the binding's catchup ends. '''
+        self.held_records.setdefault(data_binding, []).append(record)
+
+    def _store_record(self, data_binding, record):
+        ''' Send one replicated record to its destination, noting it as the newest accepted. '''
+        self.latest_record[data_binding] = record['dateTime']
+        if self.data_bindings[data_binding]['type'] == 'main':
+            # For all records from the 'main' db, create an archive_record
+            self.data_queue.put((record['dateTime'], record))
+        else:
+            self._write_record(data_binding, record)
 
     def _write_record(self, data_binding, record):
         ''' Write one replicated secondary record; one bad record must not stop the loop. '''

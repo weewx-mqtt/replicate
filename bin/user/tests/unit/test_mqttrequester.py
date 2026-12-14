@@ -510,6 +510,72 @@ class TestMQTTRequester(unittest.TestCase):
 
             SUT.data_queue.put.assert_called_once_with((data['dateTime'], data))
 
+    def test_a_live_main_record_is_held_while_the_binding_catches_up(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        record = {'dateTime': random.randint(1, 9999)}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, record, topic=SUT.config.archive_topic)
+
+            # Not queued: storing it would move MAX(dateTime) past the backfill.
+            SUT.data_queue.put.assert_not_called()
+            self.assertEqual(SUT.held_records, {instance_name: [record]})
+            self.assertEqual(SUT.latest_record, {})
+
+    def test_a_live_secondary_record_is_held_while_the_binding_catches_up(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        record = {'dateTime': random.randint(1, 9999)}
+        db_manager = mock.Mock()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': db_manager, 'type': 'secondary'}}
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, record, topic=SUT.config.archive_topic)
+
+            db_manager.addRecord.assert_not_called()
+            self.assertEqual(SUT.held_records, {instance_name: [record]})
+
+    def test_a_live_record_is_stored_when_the_binding_is_not_catching_up(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        record = {'dateTime': random.randint(1, 9999)}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+
+            process(SUT, instance_name, record, topic=SUT.config.archive_topic)
+
+            SUT.data_queue.put.assert_called_once_with((record['dateTime'], record))
+            self.assertEqual(SUT.held_records, {})
+
+    def test_a_catchup_response_record_is_stored_even_while_catching_up(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        record = {'dateTime': random.randint(1, 9999)}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.data_queue = mock.Mock()
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, record, topic=SUT.config.response_topic)
+
+            SUT.data_queue.put.assert_called_once_with((record['dateTime'], record))
+            self.assertEqual(SUT.held_records, {})
+            self.assertEqual(SUT.latest_record, {instance_name: record['dateTime']})
+
     def test_on_message_unknown_data_binding(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()
