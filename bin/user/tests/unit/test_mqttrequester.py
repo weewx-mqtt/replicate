@@ -11,6 +11,8 @@ import json
 import unittest
 import mock
 
+import queue
+
 from collections import namedtuple
 import random
 import threading
@@ -979,6 +981,28 @@ class TestMQTTRequester(unittest.TestCase):
             # It is the same catchup, so the pending entry is neither added nor cleared.
             self.assertEqual(SUT.pending_catchup, {instance_name: 1})
             self.assertEqual(SUT.catchup_continuation, {})
+
+    def test_the_message_that_wakes_the_wait_is_processed(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 0, 'first_timestamp': None,
+                    'last_timestamp': None, 'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            message = create_message(instance_name, metadata, 'metadata')
+
+            # The wait returns the message that woke it; before the fix it was discarded.
+            with mock.patch.object(SUT.message_queue, 'get',
+                                   side_effect=[message, queue.Empty()]):
+                self.assertEqual(list(SUT.gen_replica_record(1, 0.01,
+                                                             stop_on_catchup_complete=True)), [])
+
+            self.assertEqual(SUT.pending_catchup, {})
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('catchup complete' in line for line in messages))
 
     def test_continue_catchup_waits_for_the_queued_record(self):
         mock_engine = mock.Mock()

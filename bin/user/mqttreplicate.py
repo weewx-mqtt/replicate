@@ -1432,9 +1432,11 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             self._continue_catchup()
 
             try:
-                self.message_queue.get(True, wait_before_retry)
+                msg = self.message_queue.get(True, wait_before_retry)
             except queue.Empty:
                 return None
+            # Process the message that woke the wait; the loop top then drains the rest.
+            self._process_message(msg)
 
     def _continue_catchup(self):
         ''' Request the next window of every catchup the responder has more records for. '''
