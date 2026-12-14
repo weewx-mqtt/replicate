@@ -46,6 +46,9 @@ def catchup_options(options):
 
 TLS_SECTION = 'tls'
 
+# The records between progress lines when the requester sets no 'limit'.
+PROGRESS_RECORDS = 1000
+
 
 def binding_names(requester_section, only=None):
     """ Yield (instance, binding, secondary data binding) from the requester configuration.
@@ -65,6 +68,30 @@ def format_timestamp(timestamp):
     """ Render an epoch timestamp in the local time zone. """
     # Duplicated from weeutil so that --version and --help do not need the WeeWX paths.
     return time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(timestamp))
+
+
+def format_duration(seconds):
+    """ Render a remaining time as hours and minutes, or minutes and seconds. """
+    seconds = max(int(seconds), 0)
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f'{hours}h {minutes:02d}m'
+    if minutes:
+        return f'{minutes}m {seconds:02d}s'
+    return f'{seconds}s'
+
+
+def format_progress(stored, missing, timestamp, elapsed):
+    """ The progress line for a gap that is still being filled.
+
+    'stored' and 'missing' are record counts for the gap, 'timestamp' is the last record stored,
+    and 'elapsed' is the seconds since the gap's request was published. """
+    percent = 100 * stored / missing if missing else 100
+    rate = stored / elapsed if elapsed > 0 else 0
+    remaining = (missing - stored) / rate if rate > 0 else 0
+    return (f'  stored {stored} of {missing} ({percent:.0f}%), '
+            f'at {format_timestamp(timestamp)}, {rate:.1f}/s, {format_duration(remaining)} left.')
 
 
 def format_gap_report(name, total, gaps, max_gaps=10):
@@ -116,12 +143,15 @@ def request_gaps(requester, name, ranges, qos, topic):
     return len(ranges)
 
 
-def store_records(manager, records):
-    """ Store archive records; return how many were stored. """
+def store_gap(manager, records, missing, progress_every):
+    """ Store one gap's records, reporting the progress; return how many were stored. """
+    started = time.time()
     stored = 0
     for record in records:
         manager.addRecord(record)
         stored += 1
+        if stored % progress_every == 0:
+            print(format_progress(stored, missing, record['dateTime'], time.time() - started))
     return stored
 
 
@@ -155,6 +185,9 @@ def fill_gaps(fixer, plans, interval):
     continuation per binding, so overlapping requests for the same binding would overwrite each
     other's state. Each gap is therefore requested and consumed before the next is requested. """
     main_manager = fixer.data_bindings[fixer.main_data_binding]['dbmanager']
+    # A gap of a million records takes hours, so its progress is reported every window; without
+    # a 'limit' there is one response for the whole gap, hence the record count.
+    progress_every = fixer.config.limit or PROGRESS_RECORDS
     stored = 0
     for name, gaps in plans:
         topic = fixer.data_bindings[name]['request_topic']
@@ -165,7 +198,7 @@ def fill_gaps(fixer, plans, interval):
             records = fixer.gen_replica_record(fixer.config.startup_max_tries,
                                                fixer.config.startup_wait_before_retry,
                                                stop_on_catchup_complete=True)
-            gap_stored = store_records(main_manager, records)
+            gap_stored = store_gap(main_manager, records, missing, progress_every)
             stored += gap_stored
             print(f'Gap after {format_timestamp(previous)}: stored {gap_stored} of {missing}.')
     return stored

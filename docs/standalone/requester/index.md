@@ -94,6 +94,13 @@ continuation per binding, so two requests for the same binding at once would ove
 
 The main binding's records are stored by the command itself, because there is no engine to store
 them; the secondary bindings' records are written by the driver while it processes the responses.
+A gap that takes many windows reports its progress while it runs: every `limit` records (or every
+1000 when `limit` is 0) it prints the count, the last record stored, the rate and the time left.
+
+```shell
+  stored 250000 of 1080000 (23%), at 2019-03-04 12:35:00 EST, 8.1/s, 28h 34m left.
+```
+
 Afterwards the command scans again and reports the gaps that remain, for each binding.
 
 The exit status is 0 when no gaps remain, 1 when some do, and 2 when a binding could not be scanned.

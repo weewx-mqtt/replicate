@@ -202,19 +202,45 @@ class TestRunMQTTReplicate(unittest.TestCase):
             mock.call('weather/wx_binding', 1, 'request/topic', 900, end_timestamp=1200),
         ])
 
-    def test_storing_the_records(self):
-        manager = mock.Mock()
+    def test_the_duration_is_rendered_in_its_largest_units(self):
+        format_duration = user.run_mqttreplicate.format_duration
 
-        stored = user.run_mqttreplicate.store_records(
-            manager, [{'dateTime': 1000}, {'dateTime': 1300}])
+        self.assertEqual(format_duration(42), '42s')
+        self.assertEqual(format_duration(605), '10m 05s')
+        self.assertEqual(format_duration(7384), '2h 03m')
+        self.assertEqual(format_duration(-1), '0s')
 
-        self.assertEqual(stored, 2)
-        self.assertEqual(manager.addRecord.call_args_list,
-                         [mock.call({'dateTime': 1000}), mock.call({'dateTime': 1300})])
+    def test_the_progress_line_has_the_counts_the_rate_and_the_remaining_time(self):
+        line = user.run_mqttreplicate.format_progress(250, 1000, 1000, 50)
+
+        self.assertEqual(line, '  stored 250 of 1000 (25%), at '
+                               f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s, 2m 30s left.')
+
+    def test_a_long_gap_reports_its_progress(self):
+        fixer = mock.Mock()
+        fixer.config.publish_qos = 1
+        fixer.config.limit = 2
+        fixer.config.startup_max_tries = 2
+        fixer.config.startup_wait_before_retry = 10
+        fixer.main_data_binding = 'weather/wx_binding'
+        fixer.data_bindings = {'weather/wx_binding': {'request_topic': 'request/topic',
+                                                      'dbmanager': mock.Mock()}}
+        fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}, {'dateTime': 2},
+                                                      {'dateTime': 3}])]
+
+        with mock.patch('builtins.print') as mock_print:
+            stored = user.run_mqttreplicate.fill_gaps(
+                fixer, [('weather/wx_binding', [(0, 3)])], 300)
+
+        self.assertEqual(stored, 3)
+        self.assertEqual(mock_print.call_count, 2)
+        self.assertIn('stored 2 of 3 (67%)', mock_print.call_args_list[0][0][0])
+        self.assertIn('stored 3 of 3', mock_print.call_args_list[1][0][0])
 
     def test_the_fix_fills_one_gap_at_a_time(self):
         fixer = mock.Mock()
         fixer.config.publish_qos = 1
+        fixer.config.limit = 1000
         fixer.main_data_binding = 'weather/wx_binding'
         fixer.data_bindings = {'weather/wx_binding': {'request_topic': 'request/topic',
                                                       'dbmanager': mock.Mock()}}
