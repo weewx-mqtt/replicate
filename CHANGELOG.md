@@ -41,6 +41,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   logs it once per binding, so a log records which build answered. A catchup that ends without a
   final metadata now distinguishes an old release (no metadata at all) from responses that did
   not complete.
+- Live archive records that arrive while a binding is catching up are held until its 'catchup'
+  ends, so an interrupted backfill can resume. Previously they were stored at once, which moved the
+  replica's newest timestamp to the present and left the middle of the archive unrepaired. When the
+  catchup completes only the live records it did not cover are stored; a timed-out catchup releases
+  them, and a shutdown drops them so the next start asks for them again.
 - `run_mqttreplicate.py fix` fills the gaps that `holes` reports: one request per gap, bounded by
   `end_timestamp`, one gap at a time, with the main binding's records stored by the command and a
   re-scan that reports what is left. It runs offline, and `--dry-run` prints the plan without

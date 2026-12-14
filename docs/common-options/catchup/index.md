@@ -211,10 +211,11 @@ waiting:
 | `inflight_limit` | responder | The publishes handed to paho but not yet acknowledged. |
 | `log_msg_count` | responder | How often the published count is logged. |
 
-A request can make a response longer only through `limit`, and `max_limit` bounds that. It cannot enlarge the responder's per-batch work: `batch_size`, `batch_sleep` and
-`inflight_limit` remain responder options, and `chunk` only adds metadata messages, never
-records. A `chunk` below `batch_size` is raised to `batch_size`, so the responder sends at most
-one metadata message per publish batch.
+A request can make a response longer only through `limit`, and `max_limit` bounds that. It cannot
+enlarge the responder's per-batch work: `batch_size`, `batch_sleep` and `inflight_limit` remain
+responder options, and `chunk` only adds metadata messages, never records. A `chunk` below
+`batch_size` is raised to `batch_size`, so the responder sends at most one metadata message per
+publish batch.
 
 ## When a response is not complete
 
@@ -250,6 +251,26 @@ An incomplete response, after the responder retried the refused publish:
   "responder_version": "1.4.0"
 }
 ```
+
+## Live archive records during a catchup
+
+The requester subscribes to `archive_topic` as well as its response topic, so live archive records
+from the primary keep arriving while a 'catchup' is running. Writing them straight away would move
+the replica's `MAX(dateTime)` to the present while the backfill is still years behind: an
+interrupted 'catchup' would then resume from the newest live record and never ask for the years in
+between again.
+
+A live record for a binding that is still catching up is therefore held in memory, while the
+catchup's own records are stored as they arrive. When the binding's catchup ends, the held records
+are compared with the newest record the catchup stored: duplicates at or below it are dropped, and
+anything newer — a record produced after the responder's last one, or beyond an `end_timestamp` —
+is stored. The responder is not involved, and the wire format is unchanged.
+
+- It is per binding: a binding whose catchup has finished stores live records normally.
+- A catchup that times out releases its held records and is forgotten, so a stalled or older
+  responder cannot keep them in memory for ever.
+- Shutdown drops them: nothing is written, so the next startup resumes from the backfill position
+  and re-requests them.
 
 ## Compatibility
 

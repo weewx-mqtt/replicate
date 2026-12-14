@@ -101,6 +101,12 @@ source .devenv
   asks for the next window from `last_timestamp + 1`, but only once the previous window's queued
   records have been consumed. The pending entry is per catchup, not per window, so the completion
   sentinel is queued only when the last window reports no more.
+- **Live archive records are held while their binding catches up.** Catchup responses
+  (`response_topic`) and the primary's live archive records (`archive_topic`) arrive on the same
+  queue and are drained by the same thread. A live record for a binding in `pending_catchup` goes to
+  `held_records` instead of being stored, so `MAX(dateTime)` stays at the backfill position and an
+  interrupted catchup resumes there; it is released when the final metadata arrives (only records
+  newer than `latest_record` are stored) and on the retry timeout, and `closePort()` drops it.
 - **Config contract:** each side must have **exactly one** binding with `type = main`
   (0 or 2+ raise `ValueError` at construction). The Requester instance/binding names
   (e.g. `[[[weewx]]]`/`[[[[wx_binding]]]]`) must match the Responder's, but that pairing
