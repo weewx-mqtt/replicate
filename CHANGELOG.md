@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `log_mqtt = true` logs paho's messages again. The MQTT wrapper passes the log callback three
+  arguments (`userdata`, `level`, `message`), the same as every other callback it forwards, but the
+  requester's and the responder's handlers took paho's four. The call failed on entry and paho
+  swallows errors from `on_log`, so nothing was ever logged. The requester also wired the callback
+  regardless of `log_mqtt`; it now honours the option, as the responder does.
 - The responder ends a 'catchup' response with a metadata message (UserProperty
   `message_type = metadata`) carrying the record count, first and last timestamps and whether the
   response is final. The requester ends the startup 'catchup' when that message arrives instead of
