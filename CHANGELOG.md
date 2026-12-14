@@ -31,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   be published in full is reported in its metadata. paho's queued writes are flushed before the
   disconnect, which is what a QoS of 0 leaves behind. A `publish_qos` of 1 is recommended for large
   'catchups'.
+- `run_mqttreplicate.py holes` scans the replicated archives for gaps. It reports the record count,
+  the gaps and the missing intervals for each binding, and exits 1 when a binding has gaps (2 when
+  one could not be scanned). It is read-only and needs only the configuration.
 - The requester and responder support TLS with a `[[[tls]]]` subsection (`enable`, `ca_certs`,
   `certfile`, `certs_required`, `ciphers`, `keyfile`, `tls_version`), using the shared
   `mqttcommon.configure_tls()`. `tls` is now a reserved instance name, and the two sides can use
