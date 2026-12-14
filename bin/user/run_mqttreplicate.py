@@ -44,19 +44,98 @@ def catchup_options(options):
     return applied
 
 
+TLS_SECTION = 'tls'
+
+
+def binding_names(requester_section, only=None):
+    """ Yield (instance, binding, secondary data binding) from the requester configuration.
+
+    'only' limits the output to one 'instance/binding'. """
+    for instance in requester_section.sections:
+        if instance == TLS_SECTION:
+            continue
+        for binding_name in requester_section[instance].sections:
+            name = f'{instance}/{binding_name}'
+            if only is None or name == only:
+                binding = requester_section[instance][binding_name]
+                yield instance, binding_name, binding['secondary_data_binding']
+
+
+def format_timestamp(timestamp):
+    """ Render an epoch timestamp in the local time zone. """
+    # Duplicated from weeutil so that --version and --help do not need the WeeWX paths.
+    return time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(timestamp))
+
+
+def format_gap_report(name, total, gaps, max_gaps=10):
+    """ The report lines for one binding's archive table. """
+    if not gaps:
+        return [f'{name}: {total} records, no gaps.']
+
+    missing = sum(count for _previous, count in gaps)
+    lines = [f'{name}: {total} records, {len(gaps)} gaps, {missing} missing intervals.']
+    for previous, count in gaps[:max_gaps]:
+        lines.append(f'  after {format_timestamp(previous)}: {count} missing')
+    if len(gaps) > max_gaps:
+        lines.append(f'  ... {len(gaps) - max_gaps} more')
+    return lines
+
+
+def scan_binding(config_dict, secondary_name, interval, tolerance=0):
+    """ Return (record count, gaps) for one configured secondary binding. """
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weewx.manager
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+
+    manager_dict = weewx.manager.get_manager_dict_from_config(config_dict, secondary_name)
+    manager = weewx.manager.open_manager(manager_dict, initialize=False)
+    try:
+        return scan_archive(manager, interval, tolerance)
+    finally:
+        manager.close()
+
+
+def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-many-positional-arguments
+                        name, secondary_name, interval, tolerance, max_gaps):
+    """ Scan one binding and print its report. Returns (gaps found, scan failed). """
+    try:
+        total, gaps = scan_binding(config_dict, secondary_name, interval, tolerance)
+    except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+        # One binding that cannot be opened must not hide the others.
+        print(f'{name}: could not be scanned: {type(exception).__name__}: {exception}')
+        return False, True
+
+    for line in format_gap_report(name, total, gaps, max_gaps):
+        print(line)
+    return bool(gaps), False
+
+
+def scan_archive(manager, interval, tolerance=0):
+    """ Return (record count, gaps) for one manager's archive table. """
+    cursor = manager.connection.cursor()
+    try:
+        cursor.execute(f'SELECT COUNT(*) FROM {manager.table_name}')
+        total = cursor.fetchone()[0]
+        cursor.execute(f'SELECT dateTime FROM {manager.table_name} ORDER BY dateTime')
+        gaps = list(find_gaps((row[0] for row in cursor), interval, tolerance))
+    finally:
+        cursor.close()
+    return total, gaps
+
+
 def find_gaps(timestamps, interval, tolerance=0):
     """ Yield (previous, missing) for each gap in an ascending sequence of archive timestamps.
 
-    'missing' is the number of archive intervals absent after 'previous'. A step of at most
-    'interval + tolerance' is not a gap, so an extension that writes off-interval records does
-    not look like one.
+    'missing' is the number of archive intervals with no record between the two neighbours, so a
+    step that is merely off the interval is not a gap. 'tolerance' is subtracted from each step
+    before counting, for extensions that write records a little off the interval.
     """
     previous = None
     for timestamp in timestamps:
         if previous is not None:
-            step = timestamp - previous
-            if step > interval + tolerance:
-                yield previous, step // interval - 1
+            missing = (timestamp - previous - tolerance) // interval - 1
+            if missing > 0:
+                yield previous, missing
         previous = timestamp
 
 
@@ -118,6 +197,25 @@ if __name__ == '__main__':
                                help='Ask for a progress message every N records.')
         subparser.add_argument('--metadata-timestamps', action='store_true',
                                help='Ask for every record timestamp in the progress messages.')
+
+        return subparser
+
+    def holes_options(parser):
+        ''' Setup parser when scanning the replicated databases for gaps. '''
+        subparser = parser.add_parser('holes',
+                                      description='Scan the replicated databases for archive gaps.',
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+
+        common_options(subparser)
+
+        subparser.add_argument('--binding',
+                               help="Only scan this instance/binding, for example weather/wx_binding.")
+        subparser.add_argument('--interval', type=int,
+                               help='The archive interval in seconds. Defaults to archive_interval.')
+        subparser.add_argument('--tolerance', type=int, default=0,
+                               help='Seconds an interval may be stretched without being a gap.')
+        subparser.add_argument('--max-gaps', type=int, default=10,
+                               help='The number of gaps to report for each binding.')
 
         return subparser
 
@@ -226,6 +324,27 @@ if __name__ == '__main__':
 
         mqtt_requester.closePort()
 
+    def run_holes(options, config_dict):
+        ''' Report the gaps in each replicated archive. Returns the exit status. '''
+        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+        import weeutil.weeutil
+        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+
+        requester = config_dict['MQTTReplicate']['Requester']
+        interval = options.interval or weeutil.weeutil.to_int(requester.get('archive_interval', 300))
+        found = False
+        failed = False
+        for instance, binding_name, secondary_name in binding_names(requester, options.binding):
+            binding_found, binding_failed = report_binding_gaps(
+                config_dict, f'{instance}/{binding_name}', secondary_name,
+                interval, options.tolerance, options.max_gaps)
+            found = found or binding_found
+            failed = failed or binding_failed
+
+        if failed:
+            return 2
+        return 1 if found else 0
+
     def run_responder(config_dict, engine):
         ''' Run as a responder in 'standalone mode'. '''
         config_dict['MQTTReplicate']['Responder']['enable'] = True
@@ -243,6 +362,7 @@ if __name__ == '__main__':
         subparsers = arg_parser.add_subparsers(dest='command')
         _ = requester_options(subparsers)
         _ = responder_options(subparsers)
+        _ = holes_options(subparsers)
 
         options = arg_parser.parse_args()
         locations = process_locations(options)
@@ -252,14 +372,21 @@ if __name__ == '__main__':
 
         config_dict = setup_config(locations['config_file'], options.debug)
 
+        # A scan needs no engine.
+        if options.command == 'holes':
+            return run_holes(options, config_dict)
+
         engine = weewx.engine.DummyEngine(config_dict)
 
         if options.command == 'requester':
             run_requester(options, config_dict, engine)
-        elif options.command == 'responder':
+            return 0
+        if options.command == 'responder':
             run_responder(config_dict, engine)
-        else:
-            arg_parser.print_help()
+            return 0
+
+        arg_parser.print_help()
+        return 0
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

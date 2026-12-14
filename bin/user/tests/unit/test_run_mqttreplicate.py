@@ -6,11 +6,15 @@
 
 # pylint: disable=missing-module-docstring, missing-class-docstring, missing-function-docstring
 
+import sqlite3
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+import configobj
+import mock
 
 import helpers
 
@@ -71,15 +75,100 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 300, 900, 1200], 300)),
                          [(300, 1)])
 
+    def test_gap_detection_ignores_a_step_that_is_merely_off_the_interval(self):
+        # 310 seconds is drift, not a missing record.
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 310], 300)), [])
+
     def test_gap_detection_honours_the_tolerance(self):
-        # A record that is off the interval is not a hole.
+        # 360 seconds with a 60 second tolerance is still one interval, not a hole.
         self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 360], 300, tolerance=60)), [])
+        # 700 seconds with the same tolerance is one missing interval.
+        self.assertEqual(list(user.run_mqttreplicate.find_gaps([0, 700], 300, tolerance=60)),
+                         [(0, 1)])
 
     def test_gap_detection_ignores_a_sequence_that_goes_backwards(self):
         self.assertEqual(list(user.run_mqttreplicate.find_gaps([900, 300], 300)), [])
 
     def test_gap_detection_of_an_empty_sequence(self):
         self.assertEqual(list(user.run_mqttreplicate.find_gaps([], 300)), [])
+
+    def test_binding_names_skips_the_tls_section(self):
+        requester = configobj.ConfigObj({
+            'host': 'localhost',
+            'weather': {
+                'wx_binding': {'secondary_data_binding': 'secondarydb_binding'},
+                'mem_binding': {'secondary_data_binding': 'secondary_mem_binding'},
+            },
+            'tls': {'enable': 'false'},
+        })
+
+        self.assertEqual(sorted(user.run_mqttreplicate.binding_names(requester)),
+                         [('weather', 'mem_binding', 'secondary_mem_binding'),
+                          ('weather', 'wx_binding', 'secondarydb_binding')])
+
+    def test_binding_names_can_select_one_binding(self):
+        requester = configobj.ConfigObj({
+            'weather': {
+                'wx_binding': {'secondary_data_binding': 'secondarydb_binding'},
+                'mem_binding': {'secondary_data_binding': 'secondary_mem_binding'},
+            },
+        })
+
+        self.assertEqual(list(user.run_mqttreplicate.binding_names(requester, 'weather/mem_binding')),
+                         [('weather', 'mem_binding', 'secondary_mem_binding')])
+
+    def test_report_binding_gaps_prints_the_report(self):
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               return_value=(4, [(600, 1)])):
+            with mock.patch('builtins.print') as mock_print:
+                found, failed = user.run_mqttreplicate.report_binding_gaps(
+                    {}, 'weather/wx_binding', 'secondarydb_binding', 300, 0, 10)
+
+        self.assertTrue(found)
+        self.assertFalse(failed)
+        self.assertEqual(mock_print.call_count, 2)
+
+    def test_report_binding_gaps_reports_a_scan_failure(self):
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               side_effect=ModuleNotFoundError('user.cmon')):
+            with mock.patch('builtins.print') as mock_print:
+                found, failed = user.run_mqttreplicate.report_binding_gaps(
+                    {}, 'weather/cmon_binding', 'secondary_cmon_binding', 300, 0, 10)
+
+        self.assertFalse(found)
+        self.assertTrue(failed)
+        self.assertEqual(mock_print.call_count, 1)
+
+    def test_scan_archive_finds_the_gaps(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        connection.executemany('INSERT INTO archive VALUES (?)',
+                               [(0,), (300,), (600,), (1200,)])
+        manager = SimpleNamespace(connection=connection, table_name='archive')
+
+        total, gaps = user.run_mqttreplicate.scan_archive(manager, 300)
+
+        self.assertEqual(total, 4)
+        self.assertEqual(gaps, [(600, 1)])
+
+    def test_gap_report_for_a_binding_without_gaps(self):
+        self.assertEqual(
+            user.run_mqttreplicate.format_gap_report('weather/wx_binding', 3, []),
+            ['weather/wx_binding: 3 records, no gaps.'])
+
+    def test_gap_report_summarizes_the_gaps(self):
+        lines = user.run_mqttreplicate.format_gap_report(
+            'weather/wx_binding', 10, [(0, 1), (900, 2)], max_gaps=1)
+
+        self.assertEqual(lines[0], 'weather/wx_binding: 10 records, 2 gaps, 3 missing intervals.')
+        self.assertIn('after ', lines[1])
+        self.assertEqual(lines[2], '  ... 1 more')
+
+    def test_holes_help(self):
+        result = self.run_standalone('holes', '--help')
+        self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
+        for option in ('--binding', '--interval', '--tolerance', '--max-gaps'):
+            self.assertIn(option, result.stdout)
 
 if __name__ == '__main__':
     helpers.run_tests()
