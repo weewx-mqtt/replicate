@@ -553,13 +553,11 @@ class MQTTResponder(weewx.engine.StdService):
 
     def _on_message(self, _userdata, msg):
         try:
-            # Info, not debug: a request is rare (once per catchup window) and its arrival time
-            # is what a stalled response has to be compared with.
-            self.logger.info(None, f"Request, topic: {msg.topic}, "
-                             f"properties: {msg.properties} "
-                             f"qos: {int(msg.qos)}, "
-                             f"retain: {msg.retain}, "
-                             f"payload: {msg.payload} ")
+            self.logger.debug(None, f"Request, topic: {msg.topic}, "
+                              f"properties: {msg.properties} "
+                              f"qos: {int(msg.qos)}, "
+                              f"retain: {msg.retain}, "
+                              f"payload: {msg.payload} ")
 
             if not hasattr(msg.properties, 'UserProperty'):
                 self.logger.error(None, f'Request with topic skipped: {msg.topic} '
@@ -1059,8 +1057,6 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # Records received since the last metadata of a binding, and for its catchup as a whole.
         self.window_records = {}
         self.catchup_records = {}
-        # Every message paho delivered, so a timeout can say whether the broker sent anything.
-        self.messages_received = 0
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1158,10 +1154,6 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
         Parsing here would keep that thread from reading the socket, which is how a large
         'catchup' overflows the broker's queue. The driver thread does the work instead. '''
-        if not self.messages_received:
-            # One line per process: proves the subscription is delivering at all.
-            self.logger.info(None, f"First message from the broker on topic {msg.topic}.")
-        self.messages_received += 1
         try:
             self.message_queue.put(msg)
         except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
@@ -1465,7 +1457,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         details = ', '.join(f'{name} after {self.catchup_records.get(name, 0)} records'
                             for name in sorted(self.pending_catchup))
         self.logger.info(None, f'The catchup response ended without the final metadata from '
-                         f'{details}; {reason} ({self.messages_received} messages received).')
+                         f'{details}; {reason}.')
 
     def genLoopPackets(self):
         while True:
