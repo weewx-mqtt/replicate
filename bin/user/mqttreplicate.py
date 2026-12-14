@@ -553,11 +553,13 @@ class MQTTResponder(weewx.engine.StdService):
 
     def _on_message(self, _userdata, msg):
         try:
-            self.logger.debug(None, f"Request, topic: {msg.topic}, "
-                              f"properties: {msg.properties} "
-                              f"qos: {int(msg.qos)}, "
-                              f"retain: {msg.retain}, "
-                              f"payload: {msg.payload} ")
+            # Info, not debug: a request is rare (once per catchup window) and its arrival time
+            # is what a stalled response has to be compared with.
+            self.logger.info(None, f"Request, topic: {msg.topic}, "
+                             f"properties: {msg.properties} "
+                             f"qos: {int(msg.qos)}, "
+                             f"retain: {msg.retain}, "
+                             f"payload: {msg.payload} ")
 
             if not hasattr(msg.properties, 'UserProperty'):
                 self.logger.error(None, f'Request with topic skipped: {msg.topic} '
