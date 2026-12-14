@@ -71,3 +71,34 @@ the scan continues with the rest.
 Running the script from a source checkout needs the WeeWX `user` directory first on the path (for
 example `PYTHONPATH=~/weewx-data/bin`); otherwise the extension's own `bin/user` wins and extension
 schemas such as `user.cmon` cannot be imported.
+
+## Repairing gaps
+
+`fix` fills the gaps that `holes` reports, using the responder as the source.
+Stop WeeWX first: the command writes to the replicated databases, and two writers on one SQLite
+database are not supported.
+
+```shell
+python3 run_mqttreplicate.py fix --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
+```
+
+It takes the same options as `holes`. The plan is always printed; `--dry-run` stops after it.
+
+Each gap becomes one request, from the record before the hole to the last missing record.
+The start is the record before the hole because the responder's batch query excludes its start; the
+end is inclusive.
+A gap larger than `limit` is fetched in windows like any other 'catchup', and the range is repeated
+for each window.
+
+The main binding's records are stored by the command itself, because there is no engine to store
+them; the secondary bindings' records are written by the driver while it processes the responses.
+Afterwards the command scans again and reports the gaps that remain, for each binding.
+
+The exit status is 0 when no gaps remain, 1 when some do, and 2 when a binding could not be scanned.
+
+**Note:** a gap that the primary archive does not have cannot be filled.
+The request comes back empty, the re-scan still reports the gap, and the exit status is 1.
+That is the correct outcome for a station outage, not an error to retry.
+
+**Note:** the responder must understand `end_timestamp`.
+An older responder ignores the range and sends everything after the start.
