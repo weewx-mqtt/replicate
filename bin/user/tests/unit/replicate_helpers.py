@@ -64,6 +64,7 @@ def patched_requester(*, random_int=None, log_direct=False):
         logger = stack.enter_context(mock.patch('user.mqttcommon.Logger'))
         manager = stack.enter_context(mock.patch('user.mqttreplicate.weewx.manager'))
         mqtt_client = stack.enter_context(mock.patch('user.mqttreplicate.MQTTClient'))
+        mqtt_client.return_value.publish.return_value = mock.Mock(rc=0)
         randint = None
         if random_int is not None:
             randint = stack.enter_context(mock.patch('user.mqttreplicate.random.randint', return_value=random_int))

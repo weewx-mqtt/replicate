@@ -31,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   be published in full is reported in its metadata. paho's queued writes are flushed before the
   disconnect, which is what a QoS of 0 leaves behind. A `publish_qos` of 1 is recommended for large
   'catchups'.
+- The requester names a response window that lost records, an error naming the binding and both
+  counts; a timed-out catchup says how far it got and how many records arrived, and a refused
+  request publish is logged instead of waiting out the retry budget. The repair tool reports each
+  gap's stored count as it goes.
 - The metadata message carries the responder's version (`responder_version`), and the requester
   logs it once per binding, so a log records which build answered. A catchup that ends without a
   final metadata now distinguishes an old release (no metadata at all) from responses that did

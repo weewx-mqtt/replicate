@@ -1054,6 +1054,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.responder_versions = {}
         # The bindings that answered with metadata, so a timeout can say what went wrong.
         self.metadata_seen = set()
+        # Records received since the last metadata of a binding, and for its catchup as a whole.
+        self.window_records = {}
+        self.catchup_records = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1199,6 +1202,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                   f"skipped; has unsupported message_type '{message_type}'.")
                 return
 
+            if msg.topic == self.config.response_topic:
+                self.window_records[data_binding] = self.window_records.get(data_binding, 0) + 1
+                self.catchup_records[data_binding] = self.catchup_records.get(data_binding, 0) + 1
+
             if self.data_bindings[data_binding]['type'] == 'main':
                 # For all records from the 'main' db, create an archive_record
                 self.data_queue.put((record['dateTime'], record))
@@ -1220,6 +1227,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ''' Log the metadata that ends a 'catchup' response. '''
         self.metadata_seen.add(data_binding)
         record_count = to_int(metadata.get('record_count')) or 0
+        received = self.window_records.pop(data_binding, 0)
+        if data_binding in self.pending_catchup and received != record_count:
+            self.logger.error(None, f"{data_binding}: the responder reported {record_count} records "
+                              f"for a response window, but {received} arrived.")
         self.logger.info(None, f"Response metadata for {data_binding}: "
                          f"{record_count} records, "
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
@@ -1298,6 +1309,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             return
 
         del self.pending_catchup[data_binding]
+        self.window_records.pop(data_binding, None)
+        self.catchup_records.pop(data_binding, None)
         if not self.pending_catchup:
             # Wake the driver thread rather than let it wait out the retry timeout.
             self.data_queue.put(CATCHUP_COMPLETE)
@@ -1439,8 +1452,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # incomplete response rather than an old build.
         reason = ('some responses did not complete' if self.metadata_seen
                   else 'the responder may be an older release')
-        self.logger.info(None, 'The catchup response ended without the final metadata from '
-                         f'{", ".join(sorted(self.pending_catchup))}; {reason}.')
+        details = ', '.join(f'{name} after {self.catchup_records.get(name, 0)} records'
+                            for name in sorted(self.pending_catchup))
+        self.logger.info(None, f'The catchup response ended without the final metadata from '
+                         f'{details}; {reason}.')
 
     def genLoopPackets(self):
         while True:
@@ -1506,15 +1521,22 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # A continuation is the same 'catchup', so it must not add a second pending entry.
         if not continuing:
             self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
+            self.window_records[data_binding_name] = 0
+            self.catchup_records[data_binding_name] = 0
         self.catchup_start[data_binding_name] = last_ts
         self.catchup_end[data_binding_name] = \
             self.config.end_timestamp if end_timestamp is None else end_timestamp
 
-        self.mqtt_client.publish(topic,
-                                 last_ts,
-                                 qos,
-                                 False,
-                                 properties=properties)
+        mqtt_message_info = self.mqtt_client.publish(topic,
+                                                     last_ts,
+                                                     qos,
+                                                     False,
+                                                     properties=properties)
+        if mqtt_message_info.rc > 0:
+            # Waiting out the retry budget would look like a silent responder.
+            self.logger.error(None, f"Error {int(mqtt_message_info.rc)}, "
+                              f"{paho.mqtt.client.error_string(mqtt_message_info.rc)} "
+                              f"requesting a 'catchup' on topic {topic}.")
 
 CONFIG_SPEC_TEXT = """ \
 [MQTTReplicate]

@@ -223,10 +223,13 @@ class TestRunMQTTReplicate(unittest.TestCase):
         fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}]),
                                                 iter([{'dateTime': 2}, {'dateTime': 3}])]
 
-        stored = user.run_mqttreplicate.fill_gaps(
-            fixer, [('weather/wx_binding', [(0, 1), (900, 1)])], 300)
+        with mock.patch('builtins.print') as mock_print:
+            stored = user.run_mqttreplicate.fill_gaps(
+                fixer, [('weather/wx_binding', [(0, 1), (900, 1)])], 300)
 
         # One range at a time, with the response consumed in between.
+        self.assertEqual(mock_print.call_count, 2)
+        self.assertIn('stored 1 of 1', mock_print.call_args_list[0][0][0])
         self.assertEqual(fixer.request_records.call_args_list, [
             mock.call('weather/wx_binding', 1, 'request/topic', 0, end_timestamp=300),
             mock.call('weather/wx_binding', 1, 'request/topic', 900, end_timestamp=1200),

@@ -23,13 +23,13 @@ import helpers
 import user.mqttreplicate
 from user.tests.unit.replicate_helpers import create_requester_config, patched_requester
 
-def process(SUT, data_binding, record, message_type=None):
+def process(SUT, data_binding, record, message_type=None, topic=None):
     """ Deliver a response and process it as the driver thread would. """
-    SUT._on_message(None, create_message(data_binding, record, message_type))
+    SUT._on_message(None, create_message(data_binding, record, message_type, topic))
     SUT._process_messages()
 
 
-def create_message(data_binding, record, message_type=None):
+def create_message(data_binding, record, message_type=None, topic=None):
     """ Build an MQTT message carrying a replication response. """
     user_property = [('data_binding', data_binding)]
     if message_type:
@@ -40,7 +40,7 @@ def create_message(data_binding, record, message_type=None):
     properties = namedtuple('properties', properties_dict.keys())(**properties_dict)
 
     msg_dict = {
-        'topic': helpers.random_string(),
+        'topic': helpers.random_string() if topic is None else topic,
         'properties': properties,
         'qos': random.randint(1, 10),
         'retain': helpers.random_string(),
@@ -789,6 +789,72 @@ class TestMQTTRequester(unittest.TestCase):
 
             # The next window's start is what the following window has to beat.
             self.assertEqual(SUT.catchup_start, {instance_name: 1700000001})
+
+    def test_a_window_that_lost_records_is_reported(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 2, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            topic = SUT.config.response_topic
+
+            # One record arrives, the window claimed two.
+            process(SUT, instance_name, {'dateTime': 1}, topic=topic)
+            process(SUT, instance_name, metadata, 'metadata', topic=topic)
+
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('reported 2 records' in message for message in messages))
+
+    def test_a_complete_window_is_not_reported(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1,
+                    'last_timestamp': 1, 'final': True}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            topic = SUT.config.response_topic
+
+            process(SUT, instance_name, {'dateTime': 1}, topic=topic)
+            process(SUT, instance_name, metadata, 'metadata', topic=topic)
+
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertFalse(any('reported 1 records' in message for message in messages))
+
+    def test_request_records_logs_a_refused_publish(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.mqtt_client.publish.return_value = mock.Mock(rc=4)
+
+            SUT.request_records(instance_name, 1, 'request/topic', 0)
+
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('Error 4' in message for message in messages))
+
+    def test_a_timeout_says_how_far_the_catchup_got(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_records = {instance_name: 7}
+
+            SUT._log_catchup_timeout(True)
+
+            message = mocks.logger.return_value.info.call_args[0][1]
+            self.assertIn(f'{instance_name} after 7 records', message)
 
     def test_on_message_metadata_logs_the_responder_version_once(self):
         mock_engine = mock.Mock()

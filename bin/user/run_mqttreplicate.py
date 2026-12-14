@@ -157,15 +157,17 @@ def fill_gaps(fixer, plans, interval):
     main_manager = fixer.data_bindings[fixer.main_data_binding]['dbmanager']
     stored = 0
     for name, gaps in plans:
-        for start, end in gap_requests(gaps, interval):
-            request_gaps(fixer, name, [(start, end)],
-                         fixer.config.publish_qos, fixer.data_bindings[name]['request_topic'])
+        topic = fixer.data_bindings[name]['request_topic']
+        for (previous, missing), (start, end) in zip(gaps, gap_requests(gaps, interval)):
+            request_gaps(fixer, name, [(start, end)], fixer.config.publish_qos, topic)
             # genStartupRecords' summary compares this gap's count with a cumulative total, so
             # the records are taken from the generator directly.
             records = fixer.gen_replica_record(fixer.config.startup_max_tries,
                                                fixer.config.startup_wait_before_retry,
                                                stop_on_catchup_complete=True)
-            stored += store_records(main_manager, records)
+            gap_stored = store_records(main_manager, records)
+            stored += gap_stored
+            print(f'Gap after {format_timestamp(previous)}: stored {gap_stored} of {missing}.')
     return stored
 
 

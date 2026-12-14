@@ -230,6 +230,10 @@ one metadata message per publish batch.
   to the `startup_max_tries`/`startup_wait_before_retry` timeout and logs a warning that the
   response ended without metadata.
 
+When a window's metadata reports more records than arrived, the requester logs an error with the
+binding and both counts, so a lost window is named where it happened rather than being left to the
+end-of-catchup totals.
+
 An incomplete response, after the responder retried the refused publish:
 
 ```json
