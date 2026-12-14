@@ -1052,6 +1052,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_end = {}
         # The version of the responder that answered, per binding.
         self.responder_versions = {}
+        # The bindings that answered with metadata, so a timeout can say what went wrong.
+        self.metadata_seen = set()
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1216,6 +1218,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
     def _handle_metadata(self, data_binding, metadata):
         ''' Log the metadata that ends a 'catchup' response. '''
+        self.metadata_seen.add(data_binding)
         record_count = to_int(metadata.get('record_count')) or 0
         self.logger.info(None, f"Response metadata for {data_binding}: "
                          f"{record_count} records, "
@@ -1432,8 +1435,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
         if not stop_on_catchup_complete:
             return
+        # A responder that sent metadata spoke the protocol, so the timeout is a lost or
+        # incomplete response rather than an old build.
+        reason = ('some responses did not complete' if self.metadata_seen
+                  else 'the responder may be an older release')
         self.logger.info(None, 'The catchup response ended without the final metadata from '
-                         f'{", ".join(sorted(self.pending_catchup))}; the responder may be an older release.')
+                         f'{", ".join(sorted(self.pending_catchup))}; {reason}.')
 
     def genLoopPackets(self):
         while True:

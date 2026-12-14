@@ -433,6 +433,34 @@ class TestMQTTRequester(unittest.TestCase):
         # Completion wakes the wait, so the 10 second retry is never used.
         self.assertLess(elapsed, 5)
 
+    def test_a_timeout_after_metadata_blames_the_response_not_the_version(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.pending_catchup[instance_name] = 1
+            SUT.metadata_seen.add(instance_name)
+
+            list(SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True))
+
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('some responses did not complete' in message for message in messages))
+            self.assertFalse(any('older release' in message for message in messages))
+
+    def test_a_timeout_without_metadata_blames_the_release(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.pending_catchup[instance_name] = 1
+
+            list(SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True))
+
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('older release' in message for message in messages))
+
     def test_gen_replica_record_waits_when_the_catchup_is_pending(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

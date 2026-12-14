@@ -32,8 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   disconnect, which is what a QoS of 0 leaves behind. A `publish_qos` of 1 is recommended for large
   'catchups'.
 - The metadata message carries the responder's version (`responder_version`), and the requester
-  logs it once per binding, so a log records which build answered. A catchup that ends without
-  metadata now says the responder may be an older release.
+  logs it once per binding, so a log records which build answered. A catchup that ends without a
+  final metadata now distinguishes an old release (no metadata at all) from responses that did
+  not complete.
 - `run_mqttreplicate.py fix` fills the gaps that `holes` reports: one request per gap, bounded by
   `end_timestamp`, with the main binding's records stored by the command and a re-scan that reports
   what is left. It runs offline, and `--dry-run` prints the plan without requesting anything.
