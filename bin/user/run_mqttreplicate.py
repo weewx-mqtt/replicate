@@ -149,13 +149,24 @@ def scan_plan(config_dict, requester_section, interval, options):
 
 
 def fill_gaps(fixer, plans, interval):
-    """ Request every gap and store the main records; return how many were stored. """
-    for name, gaps in plans:
-        request_gaps(fixer, name, gap_requests(gaps, interval),
-                     fixer.config.publish_qos, fixer.data_bindings[name]['request_topic'])
+    """ Fill the gaps one at a time; return how many main records were stored.
 
+    Only one catchup per binding may be in flight: the requester keeps the window start, end and
+    continuation per binding, so overlapping requests for the same binding would overwrite each
+    other's state. Each gap is therefore requested and consumed before the next is requested. """
     main_manager = fixer.data_bindings[fixer.main_data_binding]['dbmanager']
-    return store_records(main_manager, fixer.genStartupRecords(None))
+    stored = 0
+    for name, gaps in plans:
+        for start, end in gap_requests(gaps, interval):
+            request_gaps(fixer, name, [(start, end)],
+                         fixer.config.publish_qos, fixer.data_bindings[name]['request_topic'])
+            # genStartupRecords' summary compares this gap's count with a cumulative total, so
+            # the records are taken from the generator directly.
+            records = fixer.gen_replica_record(fixer.config.startup_max_tries,
+                                               fixer.config.startup_wait_before_retry,
+                                               stop_on_catchup_complete=True)
+            stored += store_records(main_manager, records)
+    return stored
 
 
 def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None):

@@ -89,6 +89,8 @@ The start is the record before the hole because the responder's batch query excl
 end is inclusive.
 A gap larger than `limit` is fetched in windows like any other 'catchup', and the range is repeated
 for each window.
+The gaps are repaired one at a time: the requester keeps a binding's window start, end and
+continuation per binding, so two requests for the same binding at once would overwrite each other.
 
 The main binding's records are stored by the command itself, because there is no engine to store
 them; the secondary bindings' records are written by the driver while it processes the responses.

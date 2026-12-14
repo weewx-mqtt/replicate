@@ -212,6 +212,28 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(manager.addRecord.call_args_list,
                          [mock.call({'dateTime': 1000}), mock.call({'dateTime': 1300})])
 
+    def test_the_fix_fills_one_gap_at_a_time(self):
+        fixer = mock.Mock()
+        fixer.config.publish_qos = 1
+        fixer.main_data_binding = 'weather/wx_binding'
+        fixer.data_bindings = {'weather/wx_binding': {'request_topic': 'request/topic',
+                                                      'dbmanager': mock.Mock()}}
+        fixer.config.startup_max_tries = 2
+        fixer.config.startup_wait_before_retry = 10
+        fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}]),
+                                                iter([{'dateTime': 2}, {'dateTime': 3}])]
+
+        stored = user.run_mqttreplicate.fill_gaps(
+            fixer, [('weather/wx_binding', [(0, 1), (900, 1)])], 300)
+
+        # One range at a time, with the response consumed in between.
+        self.assertEqual(fixer.request_records.call_args_list, [
+            mock.call('weather/wx_binding', 1, 'request/topic', 0, end_timestamp=300),
+            mock.call('weather/wx_binding', 1, 'request/topic', 900, end_timestamp=1200),
+        ])
+        self.assertEqual(fixer.gen_replica_record.call_count, 2)
+        self.assertEqual(stored, 3)
+
     def test_the_plan_selects_the_bindings_with_gaps(self):
         requester = configobj.ConfigObj({
             'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
