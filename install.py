@@ -52,7 +52,8 @@ MQTTREPLICATE_CONFIG = """
         limit = 0
 
         # The timestamp (epoch seconds) of the last record to request.
-        # Overrides limit, and is mainly useful when running the requester standalone.
+        # Bounds the range, not the response: 'limit' still applies to each response.
+        # Mainly useful when running the requester standalone.
         # The default value is unset.
         end_timestamp =
 

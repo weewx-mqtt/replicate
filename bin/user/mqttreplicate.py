@@ -730,7 +730,7 @@ class MQTTResponderThread(threading.Thread):
         summary = ResponseSummary(chunk_size=self._request_chunk(data))
         publish_metadata = self._metadata_requested(data)
         end_timestamp = self._request_count(data, 'end_timestamp')
-        limit = self._response_limit(data, end_timestamp)
+        limit = self._response_limit(data)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
@@ -792,12 +792,14 @@ class MQTTResponderThread(threading.Thread):
             return 0
         return max(chunk, self.config.batch_size or 1)
 
-    def _response_limit(self, data, end_timestamp):
-        ''' The records to send: the request's limit, capped by the responder's max_limit.
+    def _response_limit(self, data):
+        ''' The records to send in this response: the request's limit, capped by max_limit.
 
-        An end timestamp replaces the request's limit, but max_limit still protects the
-        responder, so one request can never be larger than it allows. '''
-        requested = 0 if end_timestamp else self._request_count(data, 'limit') or 0
+        The range and the window are separate: an end timestamp ends the catchup at that record,
+        while the limit ends each response and reports that more are available. Without the
+        limit the responder would stream a whole range in one response, which is what overflows
+        the broker's queue for the slow consumer the limit exists to protect. '''
+        requested = self._request_count(data, 'limit') or 0
         if not self.config.max_limit:
             return requested
         if not requested:
@@ -1580,7 +1582,8 @@ CONFIG_SPEC_TEXT = """ \
         limit = 0
 
         # The timestamp (epoch seconds) of the last record to request.
-        # Overrides limit, and is mainly useful when running standalone.
+        # Bounds the range, not the response: 'limit' still applies to each response.
+        # Mainly useful when running the requester standalone.
         # Default is unset.
         end_timestamp =
 

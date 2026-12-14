@@ -62,16 +62,18 @@ timestamp (epoch seconds); the records after it are requested. Options are MQTT 
 | --- | --- | --- |
 | `data_binding` | yes | The `{instance name}/{binding name}` whose records are requested. |
 | `metadata` | no | `true` asks the responder to send the metadata messages below. |
-| `limit` | no | The maximum number of records wanted. Clamped by the responder's `max_limit`. |
-| `end_timestamp` | no | The last record wanted (epoch seconds, inclusive). Overrides `limit`. |
+| `limit` | no | The maximum number of records in one response. Clamped by the responder's `max_limit`. |
+| `end_timestamp` | no | The last record wanted (epoch seconds, inclusive); bounds the range, not the response. |
 | `chunk` | no | Ask for a metadata message every `chunk` records; values below `batch_size` are raised to it. |
 | `timestamps` | no | `true` asks for the record timestamps in each metadata message. |
 
-`end_timestamp` overrides `limit`, and both are unset by default. Every requester version that
-supports this protocol adds `metadata` to its requests.
+`limit` and `end_timestamp` bound different things: the `end_timestamp` ends the range, and `limit`
+ends each response, with `has_more` reporting that the range has more records. Both are unset by
+default. Every requester version that supports this protocol adds `metadata` to its requests.
 
 The `end_timestamp` is mainly useful when running the requester
-[standalone](../../standalone/requester/): a normal requester asks for everything it is missing.
+[standalone](../../standalone/requester/): a normal requester asks for everything it is missing, and
+a [repair](../../standalone/requester/) asks for one range at a time.
 
 ## The response
 
@@ -201,7 +203,7 @@ waiting:
 | --- | --- | --- |
 | start timestamp (request payload) | requester | The first record of the response. |
 | `limit` | requester | The records wanted per response; clamped by the responder's `max_limit`. |
-| `end_timestamp` | requester | The last record wanted; overrides `limit`. |
+| `end_timestamp` | requester | The last record wanted; the end of the range, not the response. |
 | `chunk` | requester | How often a metadata message is sent. |
 | `metadata_timestamps` | requester | The payload size of each metadata message. |
 | `max_limit` | responder | The hard cap on the records in one response. |
@@ -209,8 +211,7 @@ waiting:
 | `inflight_limit` | responder | The publishes handed to paho but not yet acknowledged. |
 | `log_msg_count` | responder | How often the published count is logged. |
 
-A request can make a response longer only through `limit` and `end_timestamp`, and `max_limit`
-bounds those. It cannot enlarge the responder's per-batch work: `batch_size`, `batch_sleep` and
+A request can make a response longer only through `limit`, and `max_limit` bounds that. It cannot enlarge the responder's per-batch work: `batch_size`, `batch_sleep` and
 `inflight_limit` remain responder options, and `chunk` only adds metadata messages, never
 records. A `chunk` below `batch_size` is raised to `batch_size`, so the responder sends at most
 one metadata message per publish batch.

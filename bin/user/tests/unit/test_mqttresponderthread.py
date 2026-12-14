@@ -607,14 +607,27 @@ class TestMQTTResponderThread(unittest.TestCase):
     def test_publish_records_forwards_the_end_timestamp(self):
         records = [{'dateTime': index} for index in range(5)]
 
-        # An end timestamp overrides the request's limit.
-        summary, db_manager, client, _ = publish_records(
-            {'end_timestamp': '1700000600', 'limit': '2'}, records)
+        # The end timestamp bounds the range, not the response; without a limit the whole
+        # range is sent.
+        summary, db_manager, client, _ = publish_records({'end_timestamp': '1700000600'}, records)
 
         db_manager.genBatchRecords.assert_called_once_with(0, 1700000600)
         self.assertEqual(summary.record_count, 5)
         self.assertFalse(summary.has_more)
         self.assertEqual(client.publish.call_count, 5)
+
+    def test_publish_records_still_windows_a_bounded_range(self):
+        records = [{'dateTime': index} for index in range(5)]
+
+        # A repair asks for a range and a window; the window must still apply, or the whole
+        # gap streams into the broker's queue in one response.
+        summary, db_manager, client, _ = publish_records(
+            {'end_timestamp': '1700000600', 'limit': '2'}, records)
+
+        db_manager.genBatchRecords.assert_called_once_with(0, 1700000600)
+        self.assertEqual(summary.record_count, 2)
+        self.assertTrue(summary.has_more)
+        self.assertEqual(client.publish.call_count, 2)
 
     def test_publish_records_stops_at_the_requested_limit(self):
         records = [{'dateTime': index} for index in range(5)]
