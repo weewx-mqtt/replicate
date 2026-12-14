@@ -779,6 +779,54 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertTrue(any('could not publish the whole response' in message
                                 for message in messages))
 
+    def test_request_records_sends_the_range(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.catchup_end = {}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT.request_records(instance_name, 1, 'request/topic', 1000,
+                                end_timestamp=1700000000)
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertIn(('end_timestamp', '1700000000'), properties.UserProperty)
+            # The range is remembered for the continuation of this catchup.
+            self.assertEqual(SUT.catchup_end, {instance_name: 1700000000})
+
+    def test_continue_catchup_keeps_the_range(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.catchup_end = {instance_name: 1700000600}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._continue_catchup()
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertIn(('end_timestamp', '1700000600'), properties.UserProperty)
+
+    def test_construction_can_skip_the_automatic_catchup(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine, request_missing=False)
+
+            SUT.mqtt_client.publish.assert_not_called()
+            self.assertEqual(SUT.pending_catchup, {})
+            self.assertEqual(SUT.catchup_start, {})
+
     def test_continue_catchup_requests_the_next_window(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config()

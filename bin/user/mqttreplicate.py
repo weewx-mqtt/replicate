@@ -1004,7 +1004,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     # (methods not used) pylint: disable=abstract-method
     # (driver state) pylint: disable=too-many-instance-attributes
     ''' The "client" class that data ts replicated to. '''
-    def __init__(self, config_dict, _engine):
+    def __init__(self, config_dict, _engine, *, request_missing=True):
         self.logger = mqttcommon.Logger(self.__class__.__name__,
                                         log_queue=queue.Queue(), log_name=__name__)
         self.logger.log_environment(config_dict, VERSION)
@@ -1047,6 +1047,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_continuation = {}
         # The start of the request currently outstanding, so a window has to make progress.
         self.catchup_start = {}
+        # The end of the request, when it was addressed to a range rather than 'everything'.
+        self.catchup_end = {}
         # The record count the responder reported for the main binding, or None until it does.
         self.catchup_main_record_count = None
 
@@ -1058,9 +1060,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if not self.subscribed.wait(CONNECT_TIMEOUT):
             self.logger.error(None, f"Subscriptions were not set within {CONNECT_TIMEOUT} seconds.")
 
-        # Request any possible missing records
-        # Do it now, so hopefully queue is primed when genStartupRecords is called
-        self._request_missing_records()
+        if request_missing:
+            # Request any possible missing records
+            # Do it now, so hopefully queue is primed when genStartupRecords is called
+            self._request_missing_records()
 
     def _build_data_bindings(self, config_dict):
         ''' Build the data bindings and validate the 'main' binding. '''
@@ -1276,6 +1279,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ''' Clear one outstanding 'catchup' when its last response has no more records. '''
         self.catchup_continuation.pop(data_binding, None)
         self.catchup_start.pop(data_binding, None)
+        self.catchup_end.pop(data_binding, None)
         if data_binding not in self.pending_catchup:
             return
         remaining = self.pending_catchup[data_binding] - 1
@@ -1414,7 +1418,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                  self.config.publish_qos,
                                  data_binding_details['request_topic'],
                                  start,
-                                 continuing=True)
+                                 continuing=True,
+                                 end_timestamp=self.catchup_end.get(data_binding))
 
     def _log_catchup_timeout(self, stop_on_catchup_complete):
         ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
@@ -1453,11 +1458,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # Logged directly: queued entries are never written once the logger thread has stopped.
         log_direct(self.__class__.__name__, 'INFO', "MQTTRequester is shut down.")
 
-    def _catchup_options(self):
-        ''' The per-request 'catchup' options, as MQTT UserProperty name/value pairs. '''
+    def _catchup_options(self, end_timestamp=None):
+        ''' The per-request 'catchup' options, as MQTT UserProperty name/value pairs.
+
+        'end_timestamp' addresses the request to a range; without it the configured value, if
+        any, applies. '''
+        end_timestamp = self.config.end_timestamp if end_timestamp is None else end_timestamp
         options = []
-        if self.config.end_timestamp:
-            options.append(('end_timestamp', str(self.config.end_timestamp)))
+        if end_timestamp:
+            options.append(('end_timestamp', str(end_timestamp)))
         if self.config.limit:
             options.append(('limit', str(self.config.limit)))
         if self.config.chunk:
@@ -1466,7 +1475,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             options.append(('timestamps', 'true'))
         return options
 
-    def request_records(self, data_binding_name, qos, topic, last_ts, *, continuing=False):
+    def request_records(self, data_binding_name, qos, topic, last_ts,  # pylint: disable=too-many-arguments
+                        *, continuing=False, end_timestamp=None):
         ''' Request the missing data, or the next window of a continued 'catchup'. '''
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.ResponseTopic = self.response_topic
@@ -1474,7 +1484,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             ('data_binding', data_binding_name),
             (METADATA_REQUEST_PROPERTY, 'true'),
         ]
-        properties.UserProperty.extend(self._catchup_options())
+        properties.UserProperty.extend(self._catchup_options(end_timestamp))
 
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")
 
@@ -1483,6 +1493,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if not continuing:
             self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
         self.catchup_start[data_binding_name] = last_ts
+        self.catchup_end[data_binding_name] = \
+            self.config.end_timestamp if end_timestamp is None else end_timestamp
 
         self.mqtt_client.publish(topic,
                                  last_ts,
