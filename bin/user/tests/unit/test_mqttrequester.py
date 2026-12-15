@@ -1083,6 +1083,7 @@ class TestMQTTRequester(unittest.TestCase):
 
             # The live record is stored, and no sentinel follows: the wait has given up.
             self.assertEqual(SUT.data_queue.put.call_args_list, [mock.call((200, record))])
+            self.assertEqual(SUT.catchup_failures, {instance_name})
             self.assertEqual(SUT.pending_catchup, {})
             self.assertEqual(SUT.catchup_continuation, {})
             self.assertEqual(SUT.catchup_start, {})
@@ -1158,6 +1159,7 @@ class TestMQTTRequester(unittest.TestCase):
             messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
             self.assertTrue(any('could not publish the whole response' in message
                                 for message in messages))
+            self.assertEqual(SUT.catchup_failures, {instance_name})
 
     def test_request_records_sends_the_range(self):
         mock_engine = mock.Mock()

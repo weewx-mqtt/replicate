@@ -280,6 +280,21 @@ class TestRunMQTTReplicate(unittest.TestCase):
             mock.call('weather/wx_binding', 1, 'request/topic', 900, end_timestamp=1200),
         ])
 
+    def test_a_timed_out_catchup_is_reported_incomplete(self):
+        requester = SimpleNamespace(pending_catchup={}, catchup_failures={'weather/wx_binding'})
+
+        self.assertTrue(user.run_mqttreplicate.catchup_incomplete(
+            requester, 'weather/wx_binding'))
+        self.assertFalse(user.run_mqttreplicate.catchup_incomplete(
+            requester, 'weather/mem_binding'))
+
+    def test_a_pending_catchup_is_not_complete(self):
+        requester = SimpleNamespace(pending_catchup={'weather/wx_binding': 1},
+                                    catchup_failures=set())
+
+        self.assertTrue(user.run_mqttreplicate.catchup_incomplete(
+            requester, 'weather/wx_binding'))
+
     def test_the_duration_is_rendered_in_its_largest_units(self):
         format_duration = user.run_mqttreplicate.format_duration
 

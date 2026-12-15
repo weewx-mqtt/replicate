@@ -171,6 +171,11 @@ def request_gaps(requester, name, ranges, qos, topic):
     return len(ranges)
 
 
+def catchup_incomplete(requester, name):
+    """ Whether a binding's catchup is still pending or ended without a complete response. """
+    return name in requester.pending_catchup or name in requester.catchup_failures
+
+
 class BatchedWriter:  # pylint: disable=too-many-instance-attributes
     """ Write one replica's records a batch per transaction, reporting the progress.
 
@@ -675,8 +680,8 @@ if __name__ == '__main__':
                                                               stop_on_catchup_complete=True))
                 total, newest = archive_extent(writer.manager)
                 print(format_backfill_result(binding_status, total - before, total, newest))
-                if name in backfill.pending_catchup:
-                    # The wait ran out before the responder reported that the archive is complete.
+                if catchup_incomplete(backfill, name):
+                    # The waiter gave up or the responder reported an incomplete response.
                     print(f'{binding_status}: the catchup did not finish; '
                           'run the command again to continue.')
                     status = 1

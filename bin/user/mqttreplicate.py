@@ -1092,6 +1092,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.metadata_seen = set()
         # The record count the responder reported for a binding's catchup range, when asked.
         self.catchup_totals = {}
+        # Bindings whose catchup ended without a complete response.
+        self.catchup_failures = set()
         # Records received since the last metadata of a binding, and for its catchup as a whole.
         self.window_records = {}
         self.catchup_records = {}
@@ -1332,6 +1334,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if to_bool(metadata.get('final', False)):
             self._finish_or_continue(data_binding, metadata)
         if to_bool(metadata.get('incomplete', False)):
+            self.catchup_failures.add(data_binding)
             self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
                               f"{metadata.get('error')}.")
 
@@ -1592,6 +1595,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                             for name in sorted(self.pending_catchup))
         self.logger.info(None, f'The catchup response ended without the final metadata from '
                          f'{details}; {reason}.')
+        self.catchup_failures.update(self.pending_catchup)
         self._abandon_catchup()
 
     def _abandon_catchup(self):
