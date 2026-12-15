@@ -113,3 +113,58 @@ That is the correct outcome for a station outage, not an error to retry.
 
 **Note:** the responder must understand `end_timestamp`.
 An older responder ignores the range and sends everything after the start.
+
+## Completing an archive
+
+`backfill` fills each replicated archive from its newest record to the responder's newest.
+Stop WeeWX first, as for `fix`.
+
+```shell
+python3 run_mqttreplicate.py backfill --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
+```
+
+This is the command for a replica with no records at all, or whose newest records are far behind
+the primary: `fix` only fills the holes *between* records, so it cannot seed a new database and
+finds nothing to do when only the tail is missing.
+
+It takes the same options as `fix` without `--interval`, `--tolerance` and `--max-gaps`, plus the
+catchup options above. `--binding` selects one `instance/binding`, `--end-timestamp` stops short of
+the responder's newest, and `--limit` bounds each response.
+
+Every configured binding is opened, and a database that does not exist yet is created with the
+schema its database section describes, exactly as WeeWX does at startup.
+That makes `backfill` the first thing to run on a new replica host, before WeeWX has ever started
+there.
+
+The plan is printed before anything is requested; `--dry-run` stops after it.
+
+```shell
+weather/wx_binding: 80000 records, newest 2025-06-01 00:00:00 EST; requesting the rest.
+weather/mem_binding: no records; requesting the whole archive.
+```
+
+A request starts at the newest stored record, which the responder's batch query excludes, so a run
+continues where the previous one stopped; an empty archive starts at timestamp 0 and asks for
+everything the responder has.
+
+Each binding is then requested and consumed before the next one, in windows of `limit` records, with
+the records written a batch of 200 per transaction. A progress line follows every `limit` records
+(or every 1000 when `limit` is 0), for the secondary bindings as well.
+
+```shell
+  stored 250000, at 2019-03-04 12:35:00 EST, 8.1/s.
+```
+
+There is no total to report: only the responder knows how many records it has, so the line carries
+no percentage and no estimate of the time left. Each binding ends with what it now holds.
+
+```shell
+weather/wx_binding: stored 250000 records; 330000 records, newest 2025-11-20 00:00:00 EST.
+```
+
+The exit status is 0 when every catchup reported that its archive is complete, and 1 when one did
+not: its binding went `startup_max_tries * startup_wait_before_retry` seconds without a record.
+Run the command again to continue; it resumes from the newest record, so nothing is written twice.
+
+Follow it with `holes` to see what is left. Interior gaps that the primary also has no record for
+stay reported, as they are for `fix`.

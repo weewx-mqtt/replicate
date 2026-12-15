@@ -19,8 +19,9 @@ WeeWX extension **MQTTReplicate**: replicates WeeWX archive data over MQTT v5 re
 - `bin/user/mqttreplicate.py` — almost all the code (~1100 lines): the Requester driver, the
   Responder service, the paho wrapper, the responder threads, and queued logging (see Architecture).
 - `bin/user/tests/unit/` — the only test suite; there are no func/integ/e2e directories.
-- `bin/user/run_mqttreplicate.py` — standalone runner (Requester/Responder) used from `tmp/`
-  scripts; distinct from the module's own `__main__` CLI.
+- `bin/user/run_mqttreplicate.py` — standalone runner: `requester`, `responder`, and the repair
+  commands `holes`, `fix` and `backfill`; used from `tmp/` scripts, distinct from the module's own
+  `__main__` CLI.
 - `docs/` — Jekyll site; the project README is `docs/readme.md`, not a root `README.md`
   (docs-first). `docs/_site` is generated — don't hand-edit it.
 - `tmp/` — local, gitignored configs and scripts; not part of the shipped extension.

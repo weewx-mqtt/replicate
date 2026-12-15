@@ -87,12 +87,16 @@ def format_duration(seconds):
 
 
 def format_progress(stored, missing, timestamp, elapsed):
-    """ The progress line for a gap that is still being filled.
+    """ The progress line for a range that is still being filled.
 
-    'stored' and 'missing' are record counts for the gap, 'timestamp' is the last record stored,
-    and 'elapsed' is the seconds since the gap's request was published. """
-    percent = 100 * stored / missing if missing else 100
+    'stored' is how many records the range has stored, 'timestamp' is the last one stored, and
+    'elapsed' is the seconds since the range's request was published. 'missing' is how many
+    records the range should hold, or None when only the responder knows: a backfill then
+    reports the count without a total. """
     rate = stored / elapsed if elapsed > 0 else 0
+    if missing is None:
+        return f'  stored {stored}, at {format_timestamp(timestamp)}, {rate:.1f}/s.'
+    percent = 100 * stored / missing if missing else 100
     remaining = (missing - stored) / rate if rate > 0 else 0
     return (f'  stored {stored} of {missing} ({percent:.0f}%), '
             f'at {format_timestamp(timestamp)}, {rate:.1f}/s, {format_duration(remaining)} left.')
@@ -140,6 +144,20 @@ def format_fix_report(name, gaps, interval, max_gaps=10):
     return lines
 
 
+def format_backfill_report(name, total, newest):
+    """ The plan line for one binding that the backfill will continue. """
+    if newest is None:
+        return f'{name}: no records; requesting the whole archive.'
+    return (f'{name}: {total} records, newest {format_timestamp(newest)}; '
+            'requesting the rest.')
+
+
+def format_backfill_result(name, stored, total, newest):
+    """ The line for one binding the backfill has finished with. """
+    newest_text = format_timestamp(newest) if newest is not None else 'none'
+    return f'{name}: stored {stored} records; {total} records, newest {newest_text}.'
+
+
 def request_gaps(requester, name, ranges, qos, topic):
     """ Ask the responder for each range; return how many ranges were requested. """
     for start, end in ranges:
@@ -147,29 +165,81 @@ def request_gaps(requester, name, ranges, qos, topic):
     return len(ranges)
 
 
-def store_gap(manager, records, missing, progress_every, batch_size=STORE_BATCH):
-    """ Store one gap's records, reporting the progress; return how many were stored.
+class BatchedWriter:
+    """ Write one replica's records a batch per transaction, reporting the progress.
 
-    'batch_size' records go into each transaction, and the progress is reported once a batch
-    crosses a multiple of 'progress_every'. """
-    started = time.time()
-    stored = 0
-    reported = 0
-    batch = []
+    The requester writes a binding's records one at a time, and WeeWX commits every addRecord()
+    call, so a from-scratch restore is dominated by a commit per record. Buffering to the batch
+    WeeWX commits internally anyway leaves what is stored unchanged. It is also the one place
+    that sees every record of a range, whether the command stores it itself (the main binding)
+    or the requester does (a secondary binding), so it reports the progress.
+    """
+
+    def __init__(self, manager, batch_size=STORE_BATCH):
+        self.manager = manager
+        self.batch_size = batch_size
+        self.batch = []
+        self.stored = 0
+        self.reported = 0
+        self.missing = None
+        self.progress_every = 0
+        self.started = time.time()
+
+    def start_range(self, missing=None, progress_every=PROGRESS_RECORDS):
+        """ Start counting a new range; 'missing' is its expected size, or None when unknown. """
+        self.flush()
+        self.stored = 0
+        self.reported = 0
+        self.missing = missing
+        self.progress_every = progress_every
+        self.started = time.time()
+
+    def addRecord(self, record):
+        """ Buffer one record; the requester writes a binding's records through this. """
+        self.batch.append(record)
+        self.stored += 1
+        if len(self.batch) >= self.batch_size:
+            self.flush()
+        if self.progress_every and self.stored - self.reported >= self.progress_every:
+            self.reported = self.stored
+            print(format_progress(self.stored, self.missing, record['dateTime'],
+                                  time.time() - self.started))
+
+    def flush(self):
+        """ Commit the buffered records; a rejected duplicate is logged and the rest are stored. """
+        if not self.batch:
+            return
+        batch, self.batch = self.batch, []
+        self.manager.addRecord(batch, log_success=False)
+
+    def close(self):
+        """ Commit what is buffered, then close the database. """
+        self.flush()
+        self.manager.close()
+
+
+def batch_writes(requester):
+    """ Write every replica through a batched writer; return {name: writer}.
+
+    The requester writes secondary records through its bindings' 'dbmanager', so installing a
+    writer there batches them too."""
+    writers = {}
+    for name, data_binding in requester.data_bindings.items():
+        writer = BatchedWriter(data_binding['dbmanager'])
+        data_binding['dbmanager'] = writer
+        writers[name] = writer
+    return writers
+
+
+def store_gap(writer, records):
+    """ Store one range's records; return how many were stored.
+
+    The range's progress is reported by the writer, which also counts the records the requester
+    stores itself. """
     for record in records:
-        batch.append(record)
-        if len(batch) < batch_size:
-            continue
-        manager.addRecord(batch, log_success=False)
-        stored += len(batch)
-        batch = []
-        if stored - reported >= progress_every:
-            reported = stored
-            print(format_progress(stored, missing, record['dateTime'], time.time() - started))
-    if batch:
-        manager.addRecord(batch, log_success=False)
-        stored += len(batch)
-    return stored
+        writer.addRecord(record)
+    writer.flush()
+    return writer.stored
 
 
 def scan_plan(config_dict, requester_section, interval, options):
@@ -196,26 +266,27 @@ def scan_plan(config_dict, requester_section, interval, options):
 
 
 def fill_gaps(fixer, plans, interval):
-    """ Fill the gaps one at a time; return how many main records were stored.
+    """ Fill the gaps one at a time; return how many records were stored.
 
     Only one catchup per binding may be in flight: the requester keeps the window start, end and
     continuation per binding, so overlapping requests for the same binding would overwrite each
     other's state. Each gap is therefore requested and consumed before the next is requested. """
-    main_manager = fixer.data_bindings[fixer.main_data_binding]['dbmanager']
     # A gap of a million records takes hours, so its progress is reported every window; without
     # a 'limit' there is one response for the whole gap, hence the record count.
     progress_every = fixer.config.limit or PROGRESS_RECORDS
     stored = 0
     for name, gaps in plans:
+        writer = fixer.data_bindings[name]['dbmanager']
         topic = fixer.data_bindings[name]['request_topic']
         for (previous, missing), (start, end) in zip(gaps, gap_requests(gaps, interval)):
+            writer.start_range(missing, progress_every)
             request_gaps(fixer, name, [(start, end)], fixer.config.publish_qos, topic)
             # genStartupRecords' summary compares this gap's count with a cumulative total, so
             # the records are taken from the generator directly.
             records = fixer.gen_replica_record(fixer.config.startup_max_tries,
                                                fixer.config.startup_wait_before_retry,
                                                stop_on_catchup_complete=True)
-            gap_stored = store_gap(main_manager, records, missing, progress_every)
+            gap_stored = store_gap(writer, records)
             stored += gap_stored
             print(f'Gap after {format_timestamp(previous)}: stored {gap_stored} of {missing}.')
     return stored
@@ -256,6 +327,29 @@ def scan_archive(manager, interval, tolerance=0):
     finally:
         cursor.close()
     return total, gaps
+
+
+def archive_extent(manager):
+    """ Return (record count, newest timestamp) for one manager's archive table. """
+    cursor = manager.connection.cursor()
+    try:
+        cursor.execute(f'SELECT COUNT(*), MAX(dateTime) FROM {manager.table_name}')
+        return cursor.fetchone()
+    finally:
+        cursor.close()
+
+
+def backfill_plan(writers, requester_section, only=None):
+    """ Return (name, record count, start, newest) for each binding a backfill continues.
+
+    The responder's batch query excludes its start, so the newest record is the start that asks
+    for everything after it; an empty archive asks for all of it. """
+    plan = []
+    for instance, binding_name, _secondary_name in binding_names(requester_section, only):
+        name = f'{instance}/{binding_name}'
+        total, newest = archive_extent(writers[name].manager)
+        plan.append((name, total, 0 if newest is None else newest, newest))
+    return plan
 
 
 def gap_requests(gaps, interval):
@@ -361,6 +455,29 @@ if __name__ == '__main__':
                                help='The number of gaps to report for each binding.')
         subparser.add_argument('--dry-run', action='store_true',
                                help='Report the requests without making them.')
+
+        return subparser
+
+    def backfill_options(parser):
+        ''' Setup parser when completing the replicated databases. '''
+        subparser = parser.add_parser('backfill',
+                                      description='Complete the replicated databases from their newest record.',
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+
+        common_options(subparser)
+
+        subparser.add_argument('--binding',
+                               help="Only backfill this instance/binding, for example weather/wx_binding.")
+        subparser.add_argument('--end-timestamp', type=int,
+                               help='Only request records up to this epoch timestamp.')
+        subparser.add_argument('--limit', type=int,
+                               help='The maximum number of records to request at a time.')
+        subparser.add_argument('--chunk', type=int,
+                               help='Ask for a progress message every N records.')
+        subparser.add_argument('--metadata-timestamps', action='store_true',
+                               help='Ask for every record timestamp in the progress messages.')
+        subparser.add_argument('--dry-run', action='store_true',
+                               help='Report the ranges without requesting them.')
 
         return subparser
 
@@ -506,6 +623,7 @@ if __name__ == '__main__':
 
         fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False)
         try:
+            batch_writes(fixer)
             stored = fill_gaps(fixer, plans, interval)
         finally:
             fixer.closePort()
@@ -516,6 +634,46 @@ if __name__ == '__main__':
         for name, count in remaining.items():
             print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
         return 1 if any(remaining.values()) else 0
+
+    def run_backfill(options, config_dict, engine):
+        ''' Complete each replicated archive from its newest record onwards. Returns the exit status. '''
+        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+        import mqttreplicate
+        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+
+        requester_section = config_dict['MQTTReplicate']['Requester']
+        requester_section.update(catchup_options(options))
+
+        # The requester opens every configured binding, which creates a database that does not
+        # exist yet; that is what makes this the command for a replica's first load.
+        backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False)
+        status = 0
+        try:
+            writers = batch_writes(backfill)
+            plans = backfill_plan(writers, requester_section, options.binding)
+            for name, before, start, newest in plans:
+                print(format_backfill_report(name, before, newest))
+                if options.dry_run:
+                    continue
+                writer = writers[name]
+                # The responder's newest record is not known ahead of the request, so the range
+                # has no total; its progress is reported every 'limit' records, like a gap's.
+                writer.start_range(None, backfill.config.limit or PROGRESS_RECORDS)
+                request_gaps(backfill, name, [(start, backfill.config.end_timestamp)],
+                             backfill.config.publish_qos,
+                             backfill.data_bindings[name]['request_topic'])
+                store_gap(writer, backfill.gen_replica_record(backfill.config.startup_max_tries,
+                                                              backfill.config.startup_wait_before_retry,
+                                                              stop_on_catchup_complete=True))
+                total, newest = archive_extent(writer.manager)
+                print(format_backfill_result(name, total - before, total, newest))
+                if name in backfill.pending_catchup:
+                    # The wait ran out before the responder reported that the archive is complete.
+                    print(f'{name}: the catchup did not finish; run the command again to continue.')
+                    status = 1
+        finally:
+            backfill.closePort()
+        return status
 
     def run_holes(options, config_dict):
         ''' Report the gaps in each replicated archive. Returns the exit status. '''
@@ -557,6 +715,7 @@ if __name__ == '__main__':
         _ = responder_options(subparsers)
         _ = holes_options(subparsers)
         _ = fix_options(subparsers)
+        _ = backfill_options(subparsers)
 
         options = arg_parser.parse_args()
         locations = process_locations(options)
@@ -574,6 +733,8 @@ if __name__ == '__main__':
 
         if options.command == 'fix':
             return run_fix(options, config_dict, engine)
+        if options.command == 'backfill':
+            return run_backfill(options, config_dict, engine)
         if options.command == 'requester':
             run_requester(options, config_dict, engine)
             return 0

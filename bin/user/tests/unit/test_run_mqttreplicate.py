@@ -165,6 +165,64 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(total, 4)
         self.assertEqual(gaps, [(600, 1)])
 
+    def test_archive_extent_reports_the_count_and_newest(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        connection.executemany('INSERT INTO archive VALUES (?)', [(0,), (300,), (900,)])
+        manager = SimpleNamespace(connection=connection, table_name='archive')
+
+        self.assertEqual(user.run_mqttreplicate.archive_extent(manager), (3, 900))
+
+    def test_archive_extent_of_an_empty_archive(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        manager = SimpleNamespace(connection=connection, table_name='archive')
+
+        self.assertEqual(user.run_mqttreplicate.archive_extent(manager), (0, None))
+
+    def test_the_backfill_plan_starts_after_the_newest_record(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        connection.executemany('INSERT INTO archive VALUES (?)', [(0,), (300,)])
+        writers = {'weather/wx_binding': SimpleNamespace(
+            manager=SimpleNamespace(connection=connection, table_name='archive'))}
+        requester = configobj.ConfigObj({
+            'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
+        })
+
+        self.assertEqual(user.run_mqttreplicate.backfill_plan(writers, requester),
+                         [('weather/wx_binding', 2, 300, 300)])
+
+    def test_the_backfill_plan_of_an_empty_archive_starts_at_zero(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        writers = {'weather/wx_binding': SimpleNamespace(
+            manager=SimpleNamespace(connection=connection, table_name='archive'))}
+        requester = configobj.ConfigObj({
+            'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
+        })
+
+        self.assertEqual(user.run_mqttreplicate.backfill_plan(writers, requester),
+                         [('weather/wx_binding', 0, 0, None)])
+
+    def test_the_backfill_plan_can_select_one_binding(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE archive (dateTime INTEGER)')
+        manager = SimpleNamespace(connection=connection, table_name='archive')
+        writers = {'weather/wx_binding': SimpleNamespace(manager=manager),
+                   'weather/mem_binding': SimpleNamespace(manager=manager)}
+        requester = configobj.ConfigObj({
+            'weather': {
+                'wx_binding': {'secondary_data_binding': 'secondarydb_binding'},
+                'mem_binding': {'secondary_data_binding': 'secondary_mem_binding'},
+            },
+        })
+
+        names = [plan[0] for plan in
+                 user.run_mqttreplicate.backfill_plan(writers, requester, 'weather/mem_binding')]
+
+        self.assertEqual(names, ['weather/mem_binding'])
+
     def test_gap_report_for_a_binding_without_gaps(self):
         self.assertEqual(
             user.run_mqttreplicate.format_gap_report('weather/wx_binding', 3, []),
@@ -216,25 +274,64 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(line, '  stored 250 of 1000 (25%), at '
                                f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s, 2m 30s left.')
 
+    def test_the_progress_of_an_unknown_total_has_no_percentage(self):
+        line = user.run_mqttreplicate.format_progress(250, None, 1000, 50)
+
+        self.assertEqual(line, '  stored 250, at '
+                               f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s.')
+
+    def test_the_backfill_report_of_an_empty_binding(self):
+        self.assertEqual(
+            user.run_mqttreplicate.format_backfill_report('weather/wx_binding', 0, None),
+            'weather/wx_binding: no records; requesting the whole archive.')
+
+    def test_the_backfill_report_of_a_partial_binding(self):
+        line = user.run_mqttreplicate.format_backfill_report('weather/wx_binding', 4, 900)
+
+        self.assertIn('weather/wx_binding: 4 records, newest ', line)
+        self.assertIn('requesting the rest.', line)
+
+    def test_the_backfill_result_reports_what_was_stored(self):
+        line = user.run_mqttreplicate.format_backfill_result('weather/wx_binding', 2, 6, 1500)
+
+        self.assertIn('weather/wx_binding: stored 2 records; 6 records, newest ', line)
+
+    def test_the_backfill_result_of_a_binding_that_stored_nothing(self):
+        self.assertEqual(
+            user.run_mqttreplicate.format_backfill_result('weather/wx_binding', 0, 0, None),
+            'weather/wx_binding: stored 0 records; 0 records, newest none.')
+
     def test_a_gap_is_stored_one_batch_per_transaction(self):
-        manager = mock.Mock()
+        writer = user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=2)
         records = [{'dateTime': 1000 + index * 300} for index in range(5)]
 
         with mock.patch('builtins.print'):
-            stored = user.run_mqttreplicate.store_gap(manager, iter(records), 5, 1000, batch_size=2)
+            stored = user.run_mqttreplicate.store_gap(writer, iter(records))
 
         self.assertEqual(stored, 5)
-        self.assertEqual(manager.addRecord.call_args_list,
+        self.assertEqual(writer.manager.addRecord.call_args_list,
                          [mock.call(records[0:2], log_success=False),
                           mock.call(records[2:4], log_success=False),
                           mock.call(records[4:5], log_success=False)])
 
+    def test_a_batched_writer_flushes_what_it_buffered_when_it_closes(self):
+        writer = user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=200)
+        record = {'dateTime': 1000}
+
+        writer.addRecord(record)
+        writer.close()
+
+        self.assertEqual(writer.manager.addRecord.call_args_list,
+                         [mock.call([record], log_success=False)])
+        writer.manager.close.assert_called_once_with()
+
     def test_a_long_gap_reports_its_progress(self):
-        manager = mock.Mock()
+        writer = user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=2)
+        writer.start_range(10, 2)
         records = [{'dateTime': 1000 + index * 300} for index in range(5)]
 
         with mock.patch('builtins.print') as mock_print:
-            user.run_mqttreplicate.store_gap(manager, iter(records), 10, 2, batch_size=2)
+            user.run_mqttreplicate.store_gap(writer, iter(records))
 
         self.assertEqual(mock_print.call_count, 2)
         self.assertIn('stored 2 of 10 (20%)', mock_print.call_args_list[0][0][0])
@@ -245,8 +342,9 @@ class TestRunMQTTReplicate(unittest.TestCase):
         fixer.config.publish_qos = 1
         fixer.config.limit = 1000
         fixer.main_data_binding = 'weather/wx_binding'
-        fixer.data_bindings = {'weather/wx_binding': {'request_topic': 'request/topic',
-                                                      'dbmanager': mock.Mock()}}
+        fixer.data_bindings = {'weather/wx_binding': {
+            'request_topic': 'request/topic',
+            'dbmanager': user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=1000)}}
         fixer.config.startup_max_tries = 2
         fixer.config.startup_wait_before_retry = 10
         fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}]),
@@ -315,6 +413,13 @@ class TestRunMQTTReplicate(unittest.TestCase):
         result = self.run_standalone('holes', '--help')
         self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
         for option in ('--binding', '--interval', '--tolerance', '--max-gaps'):
+            self.assertIn(option, result.stdout)
+
+    def test_backfill_help(self):
+        result = self.run_standalone('backfill', '--help')
+        self.assertIn('Complete the replicated databases from their newest record.', result.stdout)
+        for option in ('--binding', '--end-timestamp', '--limit', '--chunk',
+                       '--metadata-timestamps', '--dry-run'):
             self.assertIn(option, result.stdout)
 
 if __name__ == '__main__':

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `run_mqttreplicate.py backfill` completes each replicated archive from its newest record to the
+  responder's newest, and creates a database that does not exist yet. `fix` repairs the holes
+  between existing records, so a new replica — or one whose newest records are behind the primary —
+  had to be filled by the driver's startup 'catchup', one committed record at a time. Both commands
+  also write a binding's records a batch of 200 per transaction when the requester stores them
+  itself (the secondary bindings), rather than one transaction per record.
+
 - A 'catchup' window that goes unanswered is requested again after `catchup_retry_after` seconds
   (default 60, `0` disables), from the last record received. Previously a request or a response
   lost in transit — a responder that is restarting has no subscription yet, so the broker discards
