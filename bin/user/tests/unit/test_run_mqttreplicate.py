@@ -352,6 +352,17 @@ class TestRunMQTTReplicate(unittest.TestCase):
             user.run_mqttreplicate.format_backfill_result('weather/wx_binding', 0, 0, None),
             'weather/wx_binding: stored 0 records; 0 records, newest none.')
 
+    def test_the_backfill_result_uses_the_singular_for_one_record(self):
+        line = user.run_mqttreplicate.format_backfill_result('weather/wx_binding', 1, 2, 1500)
+
+        self.assertEqual(line, 'weather/wx_binding: stored 1 record; '
+                               f'2 records, newest {user.run_mqttreplicate.format_timestamp(1500)}.')
+
+    def test_the_backfill_report_uses_the_singular_for_one_existing_record(self):
+        line = user.run_mqttreplicate.format_backfill_report('weather/wx_binding', 1, 900)
+
+        self.assertIn('weather/wx_binding: 1 existing record, newest ', line)
+
     def test_a_gap_is_stored_one_batch_per_transaction(self):
         writer = user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=2)
         records = [{'dateTime': 1000 + index * 300} for index in range(5)]

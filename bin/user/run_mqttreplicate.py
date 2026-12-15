@@ -150,18 +150,24 @@ def format_fix_report(name, gaps, interval, max_gaps=10):
     return lines
 
 
+def record_word(count):
+    """ The singular or plural of 'record' for a count. """
+    return 'record' if count == 1 else 'records'
+
+
 def format_backfill_report(name, total, newest):
     """ The plan line for one binding that the backfill will continue. """
     if newest is None:
         return f'{name}: no records; requesting the whole archive.'
-    return (f'{name}: {total} existing records, newest {format_timestamp(newest)}; '
+    return (f'{name}: {total} existing {record_word(total)}, newest {format_timestamp(newest)}; '
             'requesting the rest.')
 
 
 def format_backfill_result(name, stored, total, newest):
     """ The line for one binding the backfill has finished with. """
     newest_text = format_timestamp(newest) if newest is not None else 'none'
-    return f'{name}: stored {stored} records; {total} records, newest {newest_text}.'
+    return (f'{name}: stored {stored} {record_word(stored)}; '
+            f'{total} {record_word(total)}, newest {newest_text}.')
 
 
 def request_gaps(requester, name, ranges, qos, topic):
