@@ -339,7 +339,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
     def test_the_backfill_report_of_a_partial_binding(self):
         line = user.run_mqttreplicate.format_backfill_report('weather/wx_binding', 4, 900)
 
-        self.assertIn('weather/wx_binding: 4 records, newest ', line)
+        self.assertIn('weather/wx_binding: 4 existing records, newest ', line)
         self.assertIn('requesting the rest.', line)
 
     def test_the_backfill_result_reports_what_was_stored(self):

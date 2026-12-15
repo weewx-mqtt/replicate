@@ -154,7 +154,7 @@ def format_backfill_report(name, total, newest):
     """ The plan line for one binding that the backfill will continue. """
     if newest is None:
         return f'{name}: no records; requesting the whole archive.'
-    return (f'{name}: {total} records, newest {format_timestamp(newest)}; '
+    return (f'{name}: {total} existing records, newest {format_timestamp(newest)}; '
             'requesting the rest.')
 
 

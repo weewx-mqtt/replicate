@@ -140,7 +140,7 @@ there.
 The plan is printed before anything is requested; `--dry-run` stops after it.
 
 ```shell
-weather/wx_binding (1 of 5): 80000 records, newest 2025-06-01 00:00:00 EST; requesting the rest.
+weather/wx_binding (1 of 5): 80000 existing records, newest 2025-06-01 00:00:00 EST; requesting the rest.
 weather/mem_binding (2 of 5): no records; requesting the whole archive.
 ```
 
