@@ -121,6 +121,8 @@ from the last record it received.
 This covers a request or a response that was lost: without it the binding stays pending, and its
 live archive records stay held, until the next restart.
 A continuation that is already waiting for the previous records to be consumed is not retried.
+A pending catchup waits at least one retry period plus one wait before timing out, so the retry
+can be sent even when the startup wait budget is shorter.
 A value of 0 disables the retry.
 The default value is 60.
 

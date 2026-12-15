@@ -241,7 +241,8 @@ publish batch.
   no subscription yet, so the broker discards the request. A window that has been quiet for
   `catchup_retry_after` seconds is asked for again from the last record the requester accepted, so
   a lost message costs a retry rather than the binding. A continuation that is already waiting for
-  the previous records to be consumed is not retried.
+  the previous records to be consumed is not retried. A pending catchup waits at least one retry
+  period before the timeout ends it, so the retry can be sent.
 
 When a window's metadata reports more records than arrived, the requester logs an error with the
 binding and both counts, so a lost window is named where it happened rather than being left to the

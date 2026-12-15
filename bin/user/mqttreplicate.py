@@ -1479,22 +1479,39 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 return
             yield entry[1]
 
+    def _wait_budget(self, max_tries, wait_before_retry, stop_on_catchup_complete):
+        ''' How long to wait for records before ending a replica wait.
+
+        A pending catchup with retries enabled waits at least one retry period, so a stalled
+        window is asked for again instead of timing out before the retry can be sent.
+        '''
+        wait_budget = max_tries * wait_before_retry
+        retry_after = self.config.catchup_retry_after or 0
+        if stop_on_catchup_complete and self.pending_catchup and retry_after > 0:
+            return max(wait_budget, retry_after + wait_before_retry)
+        return wait_budget
+
     def _wait_for_replica_entry(self, max_tries, wait_before_retry, stop_on_catchup_complete):
         ''' Wait for the next archive record; None when this wait is over.
 
         The retry budget restarts with every record, so a slow response is not cut short by
         waits that happened before it produced anything. '''
+        deadline = time.monotonic() + self._wait_budget(max_tries, wait_before_retry,
+                                                        stop_on_catchup_complete)
         tries = 0
-        while tries < max_tries:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             tries += 1
-            entry = self._next_replica_entry(wait_before_retry)
+            entry = self._next_replica_entry(min(wait_before_retry, remaining))
             if self._is_replica_record(entry):
                 return entry
             if entry is CATCHUP_COMPLETE and stop_on_catchup_complete:
                 self.logger.debug(None, 'The catchup response is complete.')
                 return None
             self.logger.debug(None, f"No replica record available after a wait of {wait_before_retry} seconds, "
-                              f"try {tries} of {max_tries}.")
+                              f"try {tries}.")
         self._log_catchup_timeout(stop_on_catchup_complete)
         return None
 

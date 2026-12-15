@@ -184,11 +184,13 @@ class TestMQTTRequester(unittest.TestCase):
     def test_gen_startup_records(self):
         mock_engine = mock.Mock()
         config, instance_name, _ = create_requester_config(
-            requester_overrides={'startup_max_tries': 2, 'startup_wait_before_retry': 0.01})
+            requester_overrides={'startup_max_tries': 2, 'startup_wait_before_retry': 0.01,
+                                 'catchup_retry_after': 0})
         records = [{'dateTime': 1000}, {'dateTime': 1300}]
 
         with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.config.catchup_retry_after = 0
             SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
             for record in records:
                 SUT._on_message(None, create_message(instance_name, record))
@@ -475,6 +477,7 @@ class TestMQTTRequester(unittest.TestCase):
 
         with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.config.catchup_retry_after = 0
             SUT.pending_catchup[instance_name] = 1
             SUT.metadata_seen.add(instance_name)
 
@@ -490,6 +493,7 @@ class TestMQTTRequester(unittest.TestCase):
 
         with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.config.catchup_retry_after = 0
             SUT.pending_catchup[instance_name] = 1
 
             list(SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True))
@@ -503,6 +507,7 @@ class TestMQTTRequester(unittest.TestCase):
 
         with patched_requester() as mocks:
             SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.config.catchup_retry_after = 0
             SUT.pending_catchup[instance_name] = 1
 
             records = list(SUT.gen_replica_record(2, 0.01, stop_on_catchup_complete=True))
@@ -1267,6 +1272,7 @@ class TestMQTTRequester(unittest.TestCase):
                                                  'request_topic': request_topic}}
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.config.catchup_retry_after = 0
             SUT.mqtt_client.publish.reset_mock()
             SUT._on_message(None, create_message(instance_name, record))
 
@@ -1448,6 +1454,32 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(list(SUT.gen_replica_record(1, 0.01)), [])
 
             self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000000)
+
+    def test_a_startup_wait_allows_a_retry_before_it_times_out(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config(
+            requester_overrides={'startup_max_tries': 1,
+                                 'startup_wait_before_retry': 0.01,
+                                 'catchup_retry_after': 0.03})
+        request_topic = helpers.random_string()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            SUT.catchup_awaiting = {instance_name: time.monotonic()}
+            SUT.mqtt_client.publish.reset_mock()
+
+            started = time.monotonic()
+            records = list(SUT.gen_replica_record(1, 0.01, stop_on_catchup_complete=True))
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(records, [])
+            self.assertGreaterEqual(elapsed, 0.03)
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000000)
+            self.assertEqual(SUT.catchup_failures, {instance_name})
 
 if __name__ == '__main__':
     helpers.run_tests()
