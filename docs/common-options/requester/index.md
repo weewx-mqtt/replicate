@@ -114,6 +114,16 @@ The default value is 2.
 When generating archive records, the amount of time to `wait` for the necessary data.
 The default value is 10.
 
+### catchup_retry_after
+
+When a 'catchup' window does not arrive within this many seconds, the requester asks for it again,
+from the last record it received.
+This covers a request or a response that was lost: without it the binding stays pending, and its
+live archive records stay held, until the next restart.
+A continuation that is already waiting for the previous records to be consumed is not retried.
+A value of 0 disables the retry.
+The default value is 60.
+
 ### limit
 
 The maximum number of records to request in one 'catchup' response.

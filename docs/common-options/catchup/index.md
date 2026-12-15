@@ -206,6 +206,7 @@ waiting:
 | `end_timestamp` | requester | The last record wanted; the end of the range, not the response. |
 | `chunk` | requester | How often a metadata message is sent. |
 | `metadata_timestamps` | requester | The payload size of each metadata message. |
+| `catchup_retry_after` | requester | How long a window has to be quiet before it is asked for again. |
 | `max_limit` | responder | The hard cap on the records in one response. |
 | `batch_size`, `batch_sleep` | responder | The publish pacing. |
 | `inflight_limit` | responder | The publishes handed to paho but not yet acknowledged. |
@@ -231,6 +232,11 @@ publish batch.
 - **No metadata at all:** the responder does not support this protocol. The requester falls back
   to the `startup_max_tries`/`startup_wait_before_retry` timeout and logs a warning that the
   response ended without metadata.
+- **A window goes quiet:** a request or a response can be lost — a responder that is restarting has
+  no subscription yet, so the broker discards the request. A window that has been quiet for
+  `catchup_retry_after` seconds is asked for again from the last record the requester accepted, so
+  a lost message costs a retry rather than the binding. A continuation that is already waiting for
+  the previous records to be consumed is not retried.
 
 When a window's metadata reports more records than arrived, the requester logs an error with the
 binding and both counts, so a lost window is named where it happened rather than being left to the

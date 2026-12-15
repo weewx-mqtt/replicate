@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- A 'catchup' window that goes unanswered is requested again after `catchup_retry_after` seconds
+  (default 60, `0` disables), from the last record received. Previously a request or a response
+  lost in transit — a responder that is restarting has no subscription yet, so the broker discards
+  the request — left that binding pending for ever: its live archive records stayed held and the
+  replica stopped growing while the other bindings kept advancing.
+
 - `log_mqtt = true` logs paho's messages again. The MQTT wrapper passes the log callback three
   arguments (`userdata`, `level`, `message`), the same as every other callback it forwards, but the
   requester's and the responder's handlers took paho's four. The call failed on entry and paho
