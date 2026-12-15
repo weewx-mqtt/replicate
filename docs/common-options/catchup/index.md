@@ -112,6 +112,11 @@ the size of the request's entire range, so when `limit` stops the response early
 records left for later windows. A requester asking for progress keeps the first total across the
 continuation windows and does not ask for another.
 
+When the request asks for `total`, the responder sends an opening metadata message before the
+records, with `record_count` 0, `final` false and `total_count`, so the requester knows the total
+before its first progress line. The records follow it and the response ends with the final
+metadata as usual.
+
 The requester logs the first `responder_version` it sees for each binding, so the log records which
 build answered and when it changed.
 

@@ -735,6 +735,7 @@ class MQTTResponderThread(threading.Thread):
         end_timestamp = self._request_count(data, 'end_timestamp')
         limit = self._response_limit(data)
         self._record_range_count(data, summary, end_timestamp, publish_metadata)
+        self._publish_range_total(data, summary)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
@@ -765,6 +766,12 @@ class MQTTResponderThread(threading.Thread):
         ''' Count the request's range when the metadata will carry it. '''
         if publish_metadata and self._total_requested(data):
             summary.range_count = self._count_range(data, end_timestamp)
+
+    def _publish_range_total(self, data, summary):
+        ''' Send the range's total before the records, so the first progress line has it. '''
+        if summary.range_count is not None:
+            self._publish_metadata(data, summary, final=False)
+            summary.start_chunk()
 
     def _count_range(self, data, end_timestamp):
         ''' Count the records in the request's range before the response streams. '''

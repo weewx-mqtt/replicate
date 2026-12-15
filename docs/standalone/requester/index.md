@@ -159,9 +159,8 @@ range's total record count, so a progress line follows every `limit` records (or
   weather/wx_binding (1 of 5): stored 250000 of 330000 (76%), at 2019-03-04 12:35:00 EST, 8.1/s, 2h 46m left.
 ```
 
-An older responder omits the count, and the line carries only the stored count and rate. A
-progress line printed before the first metadata arrives has no total either. Each binding ends
-with what it now holds.
+An older responder omits the count, and the line carries only the stored count and rate. Each
+binding ends with what it now holds.
 
 ```shell
 weather/wx_binding (1 of 5): stored 250000 records; 330000 records, newest 2025-11-20 00:00:00 EST.

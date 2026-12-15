@@ -868,6 +868,23 @@ class TestMQTTRequester(unittest.TestCase):
 
             self.assertEqual(SUT.catchup_totals, {instance_name: 7})
 
+    def test_on_message_opening_metadata_records_the_total(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 0, 'first_timestamp': None,
+                    'last_timestamp': None, 'final': False, 'total_count': 7}
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            self.assertEqual(SUT.catchup_totals, {instance_name: 7})
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+            mocks.logger.return_value.error.assert_not_called()
+
     def test_catchup_options_default_to_unset(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config()

@@ -287,13 +287,19 @@ class TestMQTTResponderThread(unittest.TestCase):
         self.assertNotIn('timestamps', metadata[0])
 
     def test_respond_includes_the_total_when_requested(self):
-        metadata, _ = respond({'metadata': 'true', 'total': 'true', 'limit': '2'},
-                              [{'dateTime': index} for index in range(5)], range_count=5)
+        metadata, client = respond({'metadata': 'true', 'total': 'true', 'limit': '2'},
+                                   [{'dateTime': index} for index in range(5)], range_count=5)
 
-        # The count covers the request's range, including the records beyond the window.
+        # An opening metadata message carries the total before any record is published.
         self.assertEqual(metadata[0]['total_count'], 5)
-        self.assertEqual(metadata[0]['record_count'], 2)
-        self.assertTrue(metadata[0]['has_more'])
+        self.assertEqual(metadata[0]['record_count'], 0)
+        self.assertFalse(metadata[0]['final'])
+        self.assertEqual(json.loads(client.publish.call_args_list[0][0][1]),
+                         metadata[0])
+        # The count covers the request's range, including the records beyond the window.
+        self.assertEqual(metadata[1]['total_count'], 5)
+        self.assertEqual(metadata[1]['record_count'], 2)
+        self.assertTrue(metadata[1]['has_more'])
 
     def test_respond_omits_the_total_without_the_request(self):
         metadata, _ = respond({'metadata': 'true'},
