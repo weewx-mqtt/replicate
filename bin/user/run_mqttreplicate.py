@@ -626,7 +626,8 @@ if __name__ == '__main__':
         if not plans or options.dry_run:
             return 0
 
-        fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False)
+        fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
+                                            subscribe_archive=False)
         try:
             batch_writes(fixer)
             stored = fill_gaps(fixer, plans, interval)
@@ -652,7 +653,7 @@ if __name__ == '__main__':
         # The requester opens every configured binding, which creates a database that does not
         # exist yet; that is what makes this the command for a replica's first load.
         backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
-                                               request_total=True)
+                                               request_total=True, subscribe_archive=False)
         status = 0
         try:
             writers = batch_writes(backfill)

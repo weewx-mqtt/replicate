@@ -1035,13 +1035,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     # (methods not used) pylint: disable=abstract-method
     # (driver state) pylint: disable=too-many-instance-attributes
     ''' The "client" class that data ts replicated to. '''
-    def __init__(self, config_dict, _engine, *, request_missing=True, request_total=False):
+    def __init__(self, config_dict, _engine, *, request_missing=True, request_total=False,
+                 subscribe_archive=True):
         self.logger = mqttcommon.Logger(self.__class__.__name__,
                                         log_queue=queue.Queue(), log_name=__name__)
         self.logger.log_environment(config_dict, VERSION)
 
         self.config = parse_requester_config(config_dict, self.logger)
         self.request_total = request_total
+        self.subscribe_archive = subscribe_archive
         self.client_id = self.config.client_id
         self.logger.debug(None, f"Main MQTT client: {self.client_id}.")
 
@@ -1182,9 +1184,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                              f"mid {int(mid)}, result code {int(result)}.")
             self.response_topic_mid = mid
 
-            (result, mid) = self.mqtt_client.subscribe(self.config.archive_topic, self.config.subscribe_qos)
-            self.logger.info(None, f"Subscribing to {self.config.archive_topic}, "
-                             f"mid {int(mid)}, result code {int(result)}.")
+            if self.subscribe_archive:
+                (result, mid) = self.mqtt_client.subscribe(self.config.archive_topic, self.config.subscribe_qos)
+                self.logger.info(None, f"Subscribing to {self.config.archive_topic}, "
+                                 f"mid {int(mid)}, result code {int(result)}.")
         except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
             # paho's network thread must not die on a callback exception.
             self.logger.error(None, f"Subscribing failed with {type(exception)} and reason {exception}.")

@@ -249,6 +249,23 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.mqtt_client.subscribe.call_count, 2)
             self.assertEqual(SUT.response_topic_mid, 11)
 
+    def test_on_connect_can_skip_the_archive_topic(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine,
+                                                   request_missing=False,
+                                                   subscribe_archive=False)
+            SUT.mqtt_client.subscribe.reset_mock()
+            SUT.mqtt_client.subscribe.return_value = (0, 11)
+
+            SUT._on_connect(None)
+
+            SUT.mqtt_client.subscribe.assert_called_once_with(
+                SUT.config.response_topic, SUT.config.subscribe_qos)
+            self.assertEqual(SUT.response_topic_mid, 11)
+
     def test_on_connect_subscribe_failure_is_logged(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config()
