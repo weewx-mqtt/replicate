@@ -86,19 +86,25 @@ def format_duration(seconds):
     return f'{seconds}s'
 
 
-def format_progress(stored, missing, timestamp, elapsed):
+def format_binding_status(name, index, total):
+    """ The binding's name with its position among the bindings being processed. """
+    return f'{name} ({index} of {total})'
+
+
+def format_progress(stored, missing, timestamp, elapsed, status=None):
     """ The progress line for a range that is still being filled.
 
     'stored' is how many records the range has stored, 'timestamp' is the last one stored, and
     'elapsed' is the seconds since the range's request was published. 'missing' is how many
     records the range should hold, or None when only the responder knows: a backfill then
-    reports the count without a total. """
+    reports the count without a total. 'status' names the binding and its position. """
+    prefix = f'{status}: ' if status else ''
     rate = stored / elapsed if elapsed > 0 else 0
     if missing is None:
-        return f'  stored {stored}, at {format_timestamp(timestamp)}, {rate:.1f}/s.'
+        return f'  {prefix}stored {stored}, at {format_timestamp(timestamp)}, {rate:.1f}/s.'
     percent = 100 * stored / missing if missing else 100
     remaining = (missing - stored) / rate if rate > 0 else 0
-    return (f'  stored {stored} of {missing} ({percent:.0f}%), '
+    return (f'  {prefix}stored {stored} of {missing} ({percent:.0f}%), '
             f'at {format_timestamp(timestamp)}, {rate:.1f}/s, {format_duration(remaining)} left.')
 
 
@@ -184,15 +190,17 @@ class BatchedWriter:
         self.reported = 0
         self.missing = None
         self.progress_every = 0
+        self.status = None
         self.started = time.time()
 
-    def start_range(self, missing=None, progress_every=PROGRESS_RECORDS):
+    def start_range(self, missing=None, progress_every=PROGRESS_RECORDS, status=None):
         """ Start counting a new range; 'missing' is its expected size, or None when unknown. """
         self.flush()
         self.stored = 0
         self.reported = 0
         self.missing = missing
         self.progress_every = progress_every
+        self.status = status
         self.started = time.time()
 
     def addRecord(self, record):
@@ -207,7 +215,7 @@ class BatchedWriter:
             if total is None and self.total_fn is not None:
                 total = self.total_fn()
             print(format_progress(self.stored, total, record['dateTime'],
-                                  time.time() - self.started))
+                                  time.time() - self.started, self.status))
 
     def flush(self):
         """ Commit the buffered records; a rejected duplicate is logged and the rest are stored. """
@@ -280,11 +288,12 @@ def fill_gaps(fixer, plans, interval):
     # a 'limit' there is one response for the whole gap, hence the record count.
     progress_every = fixer.config.limit or PROGRESS_RECORDS
     stored = 0
-    for name, gaps in plans:
+    for index, (name, gaps) in enumerate(plans, 1):
+        status = format_binding_status(name, index, len(plans))
         writer = fixer.data_bindings[name]['dbmanager']
         topic = fixer.data_bindings[name]['request_topic']
         for (previous, missing), (start, end) in zip(gaps, gap_requests(gaps, interval)):
-            writer.start_range(missing, progress_every)
+            writer.start_range(missing, progress_every, status)
             request_gaps(fixer, name, [(start, end)], fixer.config.publish_qos, topic)
             # genStartupRecords' summary compares this gap's count with a cumulative total, so
             # the records are taken from the generator directly.
@@ -293,7 +302,8 @@ def fill_gaps(fixer, plans, interval):
                                                stop_on_catchup_complete=True)
             gap_stored = store_gap(writer, records)
             stored += gap_stored
-            print(f'Gap after {format_timestamp(previous)}: stored {gap_stored} of {missing}.')
+            print(f'{status}: gap after {format_timestamp(previous)}: '
+                  f'stored {gap_stored} of {missing}.')
     return stored
 
 
@@ -657,14 +667,15 @@ if __name__ == '__main__':
         try:
             writers = batch_writes(backfill)
             plans = backfill_plan(writers, requester_section, options.binding)
-            for name, before, start, newest in plans:
-                print(format_backfill_report(name, before, newest))
+            for index, (name, before, start, newest) in enumerate(plans, 1):
+                binding_status = format_binding_status(name, index, len(plans))
+                print(format_backfill_report(binding_status, before, newest))
                 if options.dry_run:
                     continue
                 writer = writers[name]
                 # The responder's newest record is not known ahead of the request, so the range
                 # has no total; its progress is reported every 'limit' records, like a gap's.
-                writer.start_range(None, backfill.config.limit or PROGRESS_RECORDS)
+                writer.start_range(None, backfill.config.limit or PROGRESS_RECORDS, binding_status)
                 request_gaps(backfill, name, [(start, backfill.config.end_timestamp)],
                              backfill.config.publish_qos,
                              backfill.data_bindings[name]['request_topic'])
@@ -672,10 +683,11 @@ if __name__ == '__main__':
                                                               backfill.config.startup_wait_before_retry,
                                                               stop_on_catchup_complete=True))
                 total, newest = archive_extent(writer.manager)
-                print(format_backfill_result(name, total - before, total, newest))
+                print(format_backfill_result(binding_status, total - before, total, newest))
                 if name in backfill.pending_catchup:
                     # The wait ran out before the responder reported that the archive is complete.
-                    print(f'{name}: the catchup did not finish; run the command again to continue.')
+                    print(f'{binding_status}: the catchup did not finish; '
+                          'run the command again to continue.')
                     status = 1
         finally:
             backfill.closePort()

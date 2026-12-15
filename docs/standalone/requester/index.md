@@ -97,10 +97,11 @@ them; the secondary bindings' records are written by the driver while it process
 They are written one transaction per batch of 200, not one per record, which is what lets a
 million-record gap finish in hours rather than days.
 A gap that takes many windows reports its progress while it runs: every `limit` records (or every
-1000 when `limit` is 0) it prints the count, the last record stored, the rate and the time left.
+1000 when `limit` is 0) it prints the count, the last record stored, the rate and the time left,
+prefixed with the binding and its position among the bindings being repaired.
 
 ```shell
-  stored 250000 of 1080000 (23%), at 2019-03-04 12:35:00 EST, 8.1/s, 28h 34m left.
+  weather/wx_binding (1 of 4): stored 250000 of 1080000 (23%), at 2019-03-04 12:35:00 EST, 8.1/s, 28h 34m left.
 ```
 
 Afterwards the command scans again and reports the gaps that remain, for each binding.
@@ -139,9 +140,11 @@ there.
 The plan is printed before anything is requested; `--dry-run` stops after it.
 
 ```shell
-weather/wx_binding: 80000 records, newest 2025-06-01 00:00:00 EST; requesting the rest.
-weather/mem_binding: no records; requesting the whole archive.
+weather/wx_binding (1 of 5): 80000 records, newest 2025-06-01 00:00:00 EST; requesting the rest.
+weather/mem_binding (2 of 5): no records; requesting the whole archive.
 ```
+
+Each binding's lines carry the binding's position among the bindings being processed.
 
 A request starts at the newest stored record, which the responder's batch query excludes, so a run
 continues where the previous one stopped; an empty archive starts at timestamp 0 and asks for
@@ -153,7 +156,7 @@ range's total record count, so a progress line follows every `limit` records (or
 `limit` is 0), for the secondary bindings as well, with a percentage and the time left:
 
 ```shell
-  stored 250000 of 330000 (76%), at 2019-03-04 12:35:00 EST, 8.1/s, 2h 46m left.
+  weather/wx_binding (1 of 5): stored 250000 of 330000 (76%), at 2019-03-04 12:35:00 EST, 8.1/s, 2h 46m left.
 ```
 
 An older responder omits the count, and the line carries only the stored count and rate. A
@@ -161,7 +164,7 @@ progress line printed before the first metadata arrives has no total either. Eac
 with what it now holds.
 
 ```shell
-weather/wx_binding: stored 250000 records; 330000 records, newest 2025-11-20 00:00:00 EST.
+weather/wx_binding (1 of 5): stored 250000 records; 330000 records, newest 2025-11-20 00:00:00 EST.
 ```
 
 The exit status is 0 when every catchup reported that its archive is complete, and 1 when one did

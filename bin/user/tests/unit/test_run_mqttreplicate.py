@@ -280,6 +280,22 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(line, '  stored 250, at '
                                f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s.')
 
+    def test_the_progress_line_names_the_binding_and_its_position(self):
+        status = user.run_mqttreplicate.format_binding_status('weather/wx_binding', 2, 5)
+        line = user.run_mqttreplicate.format_progress(250, None, 1000, 50, status)
+
+        self.assertEqual(status, 'weather/wx_binding (2 of 5)')
+        self.assertEqual(line, '  weather/wx_binding (2 of 5): stored 250, at '
+                               f'{user.run_mqttreplicate.format_timestamp(1000)}, 5.0/s.')
+
+    def test_the_progress_line_with_a_total_also_names_the_binding(self):
+        status = user.run_mqttreplicate.format_binding_status('weather/wx_binding', 1, 5)
+        line = user.run_mqttreplicate.format_progress(250, 1000, 1000, 50, status)
+
+        self.assertEqual(line, '  weather/wx_binding (1 of 5): stored 250 of 1000 (25%), at '
+                               f'{user.run_mqttreplicate.format_timestamp(1000)}, '
+                               '5.0/s, 2m 30s left.')
+
     def test_the_backfill_report_of_an_empty_binding(self):
         self.assertEqual(
             user.run_mqttreplicate.format_backfill_report('weather/wx_binding', 0, None),
@@ -387,6 +403,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
 
         # One range at a time, with the response consumed in between.
         self.assertEqual(mock_print.call_count, 2)
+        self.assertIn('weather/wx_binding (1 of 1): gap after', mock_print.call_args_list[0][0][0])
         self.assertIn('stored 1 of 1', mock_print.call_args_list[0][0][0])
         self.assertEqual(fixer.request_records.call_args_list, [
             mock.call('weather/wx_binding', 1, 'request/topic', 0, end_timestamp=300),
@@ -394,6 +411,30 @@ class TestRunMQTTReplicate(unittest.TestCase):
         ])
         self.assertEqual(fixer.gen_replica_record.call_count, 2)
         self.assertEqual(stored, 3)
+
+    def test_the_fix_reports_each_binding_position(self):
+        fixer = mock.Mock()
+        fixer.config.publish_qos = 1
+        fixer.config.limit = 1000
+        fixer.data_bindings = {}
+        for name in ('weather/wx_binding', 'weather/mem_binding'):
+            fixer.data_bindings[name] = {
+                'request_topic': f'request/{name}',
+                'dbmanager': user.run_mqttreplicate.BatchedWriter(mock.Mock(), batch_size=1000)}
+        fixer.config.startup_max_tries = 2
+        fixer.config.startup_wait_before_retry = 10
+        fixer.gen_replica_record.side_effect = [iter([{'dateTime': 1}]),
+                                                iter([{'dateTime': 2}])]
+
+        with mock.patch('builtins.print') as mock_print:
+            user.run_mqttreplicate.fill_gaps(
+                fixer, [('weather/wx_binding', [(0, 1)]),
+                        ('weather/mem_binding', [(0, 1)])], 300)
+
+        self.assertIn('weather/wx_binding (1 of 2): gap after',
+                      mock_print.call_args_list[0][0][0])
+        self.assertIn('weather/mem_binding (2 of 2): gap after',
+                      mock_print.call_args_list[1][0][0])
 
     def test_the_plan_selects_the_bindings_with_gaps(self):
         requester = configobj.ConfigObj({
