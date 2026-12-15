@@ -947,6 +947,7 @@ class MQTTRequesterConfig:
     end_timestamp: int = None
     chunk: int = None
     metadata_timestamps: bool = None
+    catchup_retry_after: float = None
     subscribe_qos: int = None
     publish_qos: int = None
     archive_topic: str = None
@@ -988,6 +989,7 @@ def parse_requester_config(config_dict, logger):
         end_timestamp=to_int(stn_dict.get('end_timestamp')) if stn_dict.get('end_timestamp') else None,
         chunk=to_int(stn_dict.get('chunk', 0) or 0) or 0,
         metadata_timestamps=to_bool(stn_dict.get('metadata_timestamps') or False),
+        catchup_retry_after=to_float(stn_dict.get('catchup_retry_after') or 60),
         subscribe_qos=to_int(stn_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(stn_dict.get('publish_qos', 1)),
         archive_topic=stn_dict.get('archive_topic', ARCHIVE_TOPIC),
@@ -1050,6 +1052,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_continuation = {}
         # The start of the request currently outstanding, so a window has to make progress.
         self.catchup_start = {}
+        # When the outstanding request for a binding was last answered (monotonic), so a window
+        # whose response never arrives is asked for again instead of leaving the binding pending.
+        self.catchup_awaiting = {}
         # The end of the request, when it was addressed to a range rather than 'everything'.
         self.catchup_end = {}
         # The version of the responder that answered, per binding.
@@ -1212,8 +1217,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 return
 
             if msg.topic == self.config.response_topic:
-                self.window_records[data_binding] = self.window_records.get(data_binding, 0) + 1
-                self.catchup_records[data_binding] = self.catchup_records.get(data_binding, 0) + 1
+                self._note_catchup_record(data_binding)
 
             if msg.topic == self.config.archive_topic and data_binding in self.pending_catchup:
                 self._hold_record(data_binding, record)
@@ -1227,6 +1231,13 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     def _hold_record(self, data_binding, record):
         ''' Keep a live archive record until the binding's catchup ends. '''
         self.held_records.setdefault(data_binding, []).append(record)
+
+    def _note_catchup_record(self, data_binding):
+        ''' Count a response record against its window, and note that the window is still arriving. '''
+        self.window_records[data_binding] = self.window_records.get(data_binding, 0) + 1
+        self.catchup_records[data_binding] = self.catchup_records.get(data_binding, 0) + 1
+        if data_binding in self.catchup_awaiting:
+            self.catchup_awaiting[data_binding] = time.monotonic()
 
     def _release_held_records(self, data_binding):
         ''' Store the held live records the catchup did not cover; drop the duplicates.
@@ -1267,6 +1278,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     def _handle_metadata(self, data_binding, metadata):
         ''' Log the metadata that ends a 'catchup' response. '''
         self.metadata_seen.add(data_binding)
+        if data_binding in self.catchup_awaiting:
+            self.catchup_awaiting[data_binding] = time.monotonic()
         record_count = to_int(metadata.get('record_count')) or 0
         received = self.window_records.pop(data_binding, 0)
         if data_binding in self.pending_catchup and received != record_count:
@@ -1342,6 +1355,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_continuation.pop(data_binding, None)
         self.catchup_start.pop(data_binding, None)
         self.catchup_end.pop(data_binding, None)
+        self.catchup_awaiting.pop(data_binding, None)
         if data_binding not in self.pending_catchup:
             return
         remaining = self.pending_catchup[data_binding] - 1
@@ -1464,6 +1478,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             # Only ask for the next window once the queued records have been consumed; that
             # is what makes the responder's window follow this replica's progress.
             self._continue_catchup()
+            # A window that was asked for and never answered is asked for again, so one lost
+            # request or response cannot leave a binding pending for ever.
+            self._retry_stalled_catchups()
 
             try:
                 msg = self.message_queue.get(True, wait_before_retry)
@@ -1487,6 +1504,42 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                  start,
                                  continuing=True,
                                  end_timestamp=self.catchup_end.get(data_binding))
+
+    def _retry_stalled_catchups(self):
+        ''' Ask again for a window whose response never arrived, or stopped part way. '''
+        retry_after = self.config.catchup_retry_after or 0
+        if retry_after <= 0:
+            return
+        now = time.monotonic()
+        for data_binding, last_activity in list(self.catchup_awaiting.items()):
+            # A continuation is queued for the next window and is published as soon as the
+            # records already received have been consumed; asking now would duplicate it.
+            if data_binding in self.catchup_continuation:
+                continue
+            if now - last_activity < retry_after:
+                continue
+            self._request_window_again(data_binding, retry_after)
+
+    def _request_window_again(self, data_binding, retry_after):
+        ''' Publish a new request for a window that stopped arriving, from where it stopped. '''
+        data_binding_details = self.data_bindings.get(data_binding)
+        window_start = self.catchup_start.get(data_binding)
+        if data_binding_details is None or window_start is None:
+            del self.catchup_awaiting[data_binding]
+            return
+        # A window that stored some of its records resumes after the last one, so asking
+        # again never writes a record twice.
+        latest = self.latest_record.get(data_binding)
+        start = latest + 1 if latest is not None and latest >= window_start else window_start
+        self.logger.info(None, f"No response for {data_binding} within {retry_after:g} seconds; "
+                         f"requesting its 'catchup' window from {self._format_timestamp(start)} again.")
+        self.request_records(data_binding,
+                             self.config.publish_qos,
+                             data_binding_details['request_topic'],
+                             start,
+                             continuing=True,
+                             end_timestamp=self.catchup_end.get(data_binding),
+                             retry=True)
 
     def _log_catchup_timeout(self, stop_on_catchup_complete):
         ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
@@ -1513,6 +1566,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_continuation.clear()
         self.catchup_start.clear()
         self.catchup_end.clear()
+        self.catchup_awaiting.clear()
 
     def genLoopPackets(self):
         while True:
@@ -1565,7 +1619,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         return options
 
     def request_records(self, data_binding_name, qos, topic, last_ts,  # pylint: disable=too-many-arguments
-                        *, continuing=False, end_timestamp=None):
+                        *, continuing=False, end_timestamp=None, retry=False):
         ''' Request the missing data, or the next window of a continued 'catchup'. '''
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.ResponseTopic = self.response_topic
@@ -1583,9 +1637,13 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
             self.window_records[data_binding_name] = 0
             self.catchup_records[data_binding_name] = 0
-        self.catchup_start[data_binding_name] = last_ts
+        # A retry is the same window: its start must keep measuring the window's progress, not
+        # the retry's, or a late response to the first request would look like no progress.
+        if not retry:
+            self.catchup_start[data_binding_name] = last_ts
         self.catchup_end[data_binding_name] = \
             self.config.end_timestamp if end_timestamp is None else end_timestamp
+        self.catchup_awaiting[data_binding_name] = time.monotonic()
 
         mqtt_message_info = self.mqtt_client.publish(topic,
                                                      last_ts,
@@ -1628,6 +1686,12 @@ CONFIG_SPEC_TEXT = """ \
         # When generating archive records, the amount of time to wait for the necessary data.
         # Default is 10.
         archive_wait_before_retry = 10
+
+        # When a 'catchup' window does not arrive within this many seconds, ask for it again,
+        # from the last record received.
+        # A value of 0 disables the retry.
+        # Default is 60.
+        catchup_retry_after = 60
 
         # The maximum number of records to request in one catchup response.
         # The responder may send fewer, if its max_limit is lower.

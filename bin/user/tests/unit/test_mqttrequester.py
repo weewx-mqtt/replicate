@@ -1253,5 +1253,145 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.catchup_continuation, {})
             self.assertIs(SUT.data_queue.get_nowait(), user.mqttreplicate.CATCHUP_COMPLETE)
 
+    def test_an_unanswered_window_is_requested_again(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+
+        with patched_requester() as mocks:
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            # Nothing has arrived for this window for longer than the retry period.
+            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._retry_stalled_catchups()
+
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][0], request_topic)
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000000)
+            # The retry is the same catchup, so its pending entry is untouched.
+            self.assertEqual(SUT.pending_catchup, {instance_name: 1})
+            self.assertNotEqual(SUT.catchup_awaiting[instance_name], 0)
+            messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
+            self.assertTrue(any('No response for' in message for message in messages))
+
+    def test_an_unanswered_window_resumes_after_the_last_accepted_record(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            SUT.catchup_awaiting = {instance_name: 0}
+            # Part of the window was stored before its response stopped.
+            SUT.latest_record = {instance_name: 1700000500}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._retry_stalled_catchups()
+
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000501)
+            # The window still has to beat the start it was first asked for.
+            self.assertEqual(SUT.catchup_start, {instance_name: 1700000000})
+
+    def test_a_window_that_is_still_delivering_is_not_retried(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.mqtt_client.publish.reset_mock()
+
+            process(SUT, instance_name, {'dateTime': 1700000000}, topic=SUT.config.response_topic)
+            SUT._retry_stalled_catchups()
+
+            # Receiving a record resets the retry timer.
+            SUT.mqtt_client.publish.assert_not_called()
+
+    def test_a_queued_continuation_is_not_requested_again(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            # The next window waits for the queued records to be consumed; it is not lost.
+            SUT.catchup_continuation = {instance_name: 1700000001}
+            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._retry_stalled_catchups()
+
+            SUT.mqtt_client.publish.assert_not_called()
+            self.assertEqual(SUT.catchup_continuation, {instance_name: 1700000001})
+
+    def test_a_completed_catchup_forgets_its_outstanding_window(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 0, 'first_timestamp': None,
+                    'last_timestamp': None, 'final': True, 'has_more': False}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_awaiting = {instance_name: 0}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            self.assertEqual(SUT.catchup_awaiting, {})
+
+    def test_the_catchup_retry_can_be_disabled(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': 'request/topic'}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.config.catchup_retry_after = 0
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT._retry_stalled_catchups()
+
+            SUT.mqtt_client.publish.assert_not_called()
+
+    def test_the_wait_retries_a_stalled_window(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        request_topic = helpers.random_string()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main',
+                                                 'request_topic': request_topic}}
+            SUT.pending_catchup = {instance_name: 1}
+            SUT.catchup_start = {instance_name: 1700000000}
+            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.mqtt_client.publish.reset_mock()
+
+            # Nothing arrives during the whole wait, so the window is asked for again.
+            self.assertEqual(list(SUT.gen_replica_record(1, 0.01)), [])
+
+            self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000000)
+
 if __name__ == '__main__':
     helpers.run_tests()
