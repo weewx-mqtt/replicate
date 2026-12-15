@@ -1301,7 +1301,8 @@ class TestMQTTRequester(unittest.TestCase):
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_start = {instance_name: 1700000000}
             # Nothing has arrived for this window for longer than the retry period.
-            SUT.catchup_awaiting = {instance_name: 0}
+            stalled_at = time.monotonic() - 61
+            SUT.catchup_awaiting = {instance_name: stalled_at}
             SUT.mqtt_client.publish.reset_mock()
 
             SUT._retry_stalled_catchups()
@@ -1310,7 +1311,7 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.mqtt_client.publish.call_args[0][1], 1700000000)
             # The retry is the same catchup, so its pending entry is untouched.
             self.assertEqual(SUT.pending_catchup, {instance_name: 1})
-            self.assertNotEqual(SUT.catchup_awaiting[instance_name], 0)
+            self.assertGreater(SUT.catchup_awaiting[instance_name], stalled_at)
             messages = [call[0][1] for call in mocks.logger.return_value.info.call_args_list]
             self.assertTrue(any('No response for' in message for message in messages))
 
@@ -1325,7 +1326,7 @@ class TestMQTTRequester(unittest.TestCase):
                                                  'request_topic': request_topic}}
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_start = {instance_name: 1700000000}
-            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.catchup_awaiting = {instance_name: time.monotonic() - 61}
             # Part of the window was stored before its response stopped.
             SUT.latest_record = {instance_name: 1700000500}
             SUT.mqtt_client.publish.reset_mock()
@@ -1347,7 +1348,7 @@ class TestMQTTRequester(unittest.TestCase):
                                                  'request_topic': request_topic}}
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_start = {instance_name: 1700000000}
-            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.catchup_awaiting = {instance_name: time.monotonic() - 61}
             SUT.mqtt_client.publish.reset_mock()
 
             process(SUT, instance_name, {'dateTime': 1700000000}, topic=SUT.config.response_topic)
@@ -1402,7 +1403,7 @@ class TestMQTTRequester(unittest.TestCase):
                                                  'request_topic': 'request/topic'}}
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_start = {instance_name: 1700000000}
-            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.catchup_awaiting = {instance_name: time.monotonic() - 61}
             SUT.config.catchup_retry_after = 0
             SUT.mqtt_client.publish.reset_mock()
 
@@ -1421,7 +1422,7 @@ class TestMQTTRequester(unittest.TestCase):
                                                  'request_topic': request_topic}}
             SUT.pending_catchup = {instance_name: 1}
             SUT.catchup_start = {instance_name: 1700000000}
-            SUT.catchup_awaiting = {instance_name: 0}
+            SUT.catchup_awaiting = {instance_name: time.monotonic() - 61}
             SUT.mqtt_client.publish.reset_mock()
 
             # Nothing arrives during the whole wait, so the window is asked for again.
