@@ -30,7 +30,7 @@ sequenceDiagram
     participant Responder
 
     Requester->>Broker: PUBLISH request topic
-    Note over Requester,Broker: payload: start timestamp<br/>data_binding, metadata=true<br/>ResponseTopic, limit, chunk, timestamps
+    Note over Requester,Broker: payload: start timestamp<br/>data_binding, metadata=true, total<br/>ResponseTopic, limit, chunk, timestamps
     Broker->>Responder: PUBLISH request topic
 
     Responder->>Responder: genBatchRecords(start, end)
@@ -66,6 +66,7 @@ timestamp (epoch seconds); the records after it are requested. Options are MQTT 
 | `end_timestamp` | no | The last record wanted (epoch seconds, inclusive); bounds the range, not the response. |
 | `chunk` | no | Ask for a metadata message every `chunk` records; values below `batch_size` are raised to it. |
 | `timestamps` | no | `true` asks for the record timestamps in each metadata message. |
+| `total` | no | `true` asks for `total_count`, the request range's record count, in the metadata. Only the initial request needs it. |
 
 `limit` and `end_timestamp` bound different things: the `end_timestamp` ends the range, and `limit`
 ends each response, with `has_more` reporting that the range has more records. Both are unset by
@@ -103,10 +104,13 @@ The metadata payload is a JSON object.
 | `error` | The reason the response is incomplete; present only when `incomplete` is `true`. |
 | `responder_version` | The extension version of the responder that sent this message. |
 | `timestamps` | The `dateTime` of every record this message covers, when `timestamps` was requested. |
+| `total_count` | The number of records in the request's range when the response began; present only when the request asked for `total`. |
 
 Each metadata message describes the records it covers, not the response as a whole. A requester
-that wants the total adds `record_count` across the messages, but it already knows the total from
-the records it received.
+that wants the count of this response adds `record_count` across the messages. `total_count` is
+the size of the request's entire range, so when `limit` stops the response early it includes the
+records left for later windows. A requester asking for progress keeps the first total across the
+continuation windows and does not ask for another.
 
 The requester logs the first `responder_version` it sees for each binding, so the log records which
 build answered and when it changed.
@@ -205,6 +209,7 @@ waiting:
 | `limit` | requester | The records wanted per response; clamped by the responder's `max_limit`. |
 | `end_timestamp` | requester | The last record wanted; the end of the range, not the response. |
 | `chunk` | requester | How often a metadata message is sent. |
+| `total` | requester | Whether the metadata carries the range's record count. |
 | `metadata_timestamps` | requester | The payload size of each metadata message. |
 | `catchup_retry_after` | requester | How long a window has to be quiet before it is asked for again. |
 | `max_limit` | responder | The hard cap on the records in one response. |
@@ -286,8 +291,10 @@ is stored. The responder is not involved, and the wire format is unchanged.
 | New | Previous version | No metadata; the timeout ends it, and `limit`/`end_timestamp`/`chunk` are ignored (no `has_more`, no continuation). |
 | New | New | 'catchup' ends on the final metadata message. |
 
-The `limit`, `end_timestamp` and `chunk` options need the responder to be upgraded; the
+The `limit`, `end_timestamp`, `chunk` and `total` options need the responder to be upgraded; the
 requester logs what it asked for, and the records it receives show whether they were honoured.
+An older responder ignores `total` and sends no `total_count`, so progress reports fall back to
+the stored count and rate.
 
 ## Publish quality of service
 

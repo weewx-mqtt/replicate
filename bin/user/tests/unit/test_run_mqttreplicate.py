@@ -337,6 +337,37 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertIn('stored 2 of 10 (20%)', mock_print.call_args_list[0][0][0])
         self.assertIn('stored 4 of 10 (40%)', mock_print.call_args_list[1][0][0])
 
+    def test_a_backfill_reports_the_responder_total(self):
+        writer = user.run_mqttreplicate.BatchedWriter(
+            mock.Mock(), batch_size=2, total_fn=lambda: 10)
+        writer.start_range(None, 2)
+        records = [{'dateTime': 1000 + index * 300} for index in range(3)]
+
+        with mock.patch('builtins.print') as mock_print:
+            user.run_mqttreplicate.store_gap(writer, iter(records))
+
+        self.assertIn('stored 2 of 10 (20%)', mock_print.call_args_list[0][0][0])
+
+    def test_a_known_gap_total_takes_precedence_over_the_responder_total(self):
+        writer = user.run_mqttreplicate.BatchedWriter(
+            mock.Mock(), batch_size=2, total_fn=lambda: 999)
+        writer.start_range(10, 2)
+        records = [{'dateTime': 1000 + index * 300} for index in range(2)]
+
+        with mock.patch('builtins.print') as mock_print:
+            user.run_mqttreplicate.store_gap(writer, iter(records))
+
+        self.assertIn('stored 2 of 10 (20%)', mock_print.call_args_list[0][0][0])
+
+    def test_batch_writes_reads_the_requester_totals(self):
+        requester = mock.Mock()
+        requester.data_bindings = {'weather/wx_binding': {'dbmanager': mock.Mock()}}
+        requester.catchup_totals = {'weather/wx_binding': 12}
+
+        writers = user.run_mqttreplicate.batch_writes(requester)
+
+        self.assertEqual(writers['weather/wx_binding'].total_fn(), 12)
+
     def test_the_fix_fills_one_gap_at_a_time(self):
         fixer = mock.Mock()
         fixer.config.publish_qos = 1

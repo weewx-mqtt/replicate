@@ -67,6 +67,8 @@ MESSAGE_TYPE_PROPERTY = 'message_type'
 MESSAGE_TYPE_METADATA = 'metadata'
 # The request property that asks the responder for the metadata messages.
 METADATA_REQUEST_PROPERTY = 'metadata'
+# The request property that asks the responder for the request range's record count.
+TOTAL_REQUEST_PROPERTY = 'total'
 
 # How many times a refused publish is retried before the response is abandoned.
 PUBLISH_ATTEMPTS = 3
@@ -617,6 +619,7 @@ class ResponseSummary:
     first_timestamp: int = None
     last_timestamp: int = None
     total_count: int = 0
+    range_count: int = None
     has_more: bool = False
     incomplete: bool = False
     error: str = None
@@ -731,6 +734,7 @@ class MQTTResponderThread(threading.Thread):
         publish_metadata = self._metadata_requested(data)
         end_timestamp = self._request_count(data, 'end_timestamp')
         limit = self._response_limit(data)
+        self._record_range_count(data, summary, end_timestamp, publish_metadata)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
@@ -756,6 +760,26 @@ class MQTTResponderThread(threading.Thread):
                 summary.start_chunk()
 
         return summary
+
+    def _record_range_count(self, data, summary, end_timestamp, publish_metadata):
+        ''' Count the request's range when the metadata will carry it. '''
+        if publish_metadata and self._total_requested(data):
+            summary.range_count = self._count_range(data, end_timestamp)
+
+    def _count_range(self, data, end_timestamp):
+        ''' Count the records in the request's range before the response streams. '''
+        dbmanager = self.data_bindings[data['data_binding']]['dbmanager']
+        sql = f"SELECT COUNT(*) FROM {dbmanager.table_name} WHERE dateTime > ?"
+        params = [data['start_timestamp']]
+        if end_timestamp is not None:
+            sql += " AND dateTime <= ?"
+            params.append(end_timestamp)
+        cursor = dbmanager.connection.cursor()
+        try:
+            cursor.execute(sql, params)
+            return cursor.fetchone()[0]
+        finally:
+            cursor.close()
 
     @staticmethod
     def _response_limit_reached(summary, limit):
@@ -860,6 +884,8 @@ class MQTTResponderThread(threading.Thread):
                     'has_more': summary.has_more if final else False,
                     'incomplete': summary.incomplete,
                     'responder_version': VERSION}
+        if summary.range_count is not None:
+            metadata['total_count'] = summary.range_count
         if summary.error:
             metadata['error'] = summary.error
         if self._timestamps_requested(data):
@@ -870,6 +896,11 @@ class MQTTResponderThread(threading.Thread):
     def _timestamps_requested(data):
         ''' Whether the request asked for the record timestamps in the metadata. '''
         return to_bool(data.get('options', {}).get('timestamps', False))
+
+    @staticmethod
+    def _total_requested(data):
+        ''' Whether the request asked for the total number of records in its range. '''
+        return to_bool(data.get('options', {}).get(TOTAL_REQUEST_PROPERTY, False))
 
     def _publish_payload(self, data, payload, properties):
         ''' Publish a payload; the returned message info carries paho's result code. '''
@@ -1009,12 +1040,13 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     # (methods not used) pylint: disable=abstract-method
     # (driver state) pylint: disable=too-many-instance-attributes
     ''' The "client" class that data ts replicated to. '''
-    def __init__(self, config_dict, _engine, *, request_missing=True):
+    def __init__(self, config_dict, _engine, *, request_missing=True, request_total=False):
         self.logger = mqttcommon.Logger(self.__class__.__name__,
                                         log_queue=queue.Queue(), log_name=__name__)
         self.logger.log_environment(config_dict, VERSION)
 
         self.config = parse_requester_config(config_dict, self.logger)
+        self.request_total = request_total
         self.client_id = self.config.client_id
         self.logger.debug(None, f"Main MQTT client: {self.client_id}.")
 
@@ -1061,6 +1093,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.responder_versions = {}
         # The bindings that answered with metadata, so a timeout can say what went wrong.
         self.metadata_seen = set()
+        # The record count the responder reported for a binding's catchup range, when asked.
+        self.catchup_totals = {}
         # Records received since the last metadata of a binding, and for its catchup as a whole.
         self.window_records = {}
         self.catchup_records = {}
@@ -1290,6 +1324,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
                          f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
                          f"{self._metadata_state(metadata)}.")
+        self._note_metadata_total(data_binding, metadata)
         version = metadata.get('responder_version')
         if version and self.responder_versions.get(data_binding) != version:
             self.responder_versions[data_binding] = version
@@ -1301,6 +1336,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if to_bool(metadata.get('incomplete', False)):
             self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
                               f"{metadata.get('error')}.")
+
+    def _note_metadata_total(self, data_binding, metadata):
+        ''' Keep the range's record count when the responder reported one. '''
+        total_count = to_int(metadata.get('total_count'))
+        if total_count is not None:
+            self.catchup_totals[data_binding] = total_count
 
     @staticmethod
     def _metadata_state(metadata):
@@ -1627,6 +1668,12 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             ('data_binding', data_binding_name),
             (METADATA_REQUEST_PROPERTY, 'true'),
         ]
+        # The first request of a catchup counts the range; each continuation starts at the
+        # last record and would count the remainder again. A retry before the first total
+        # arrives still needs to ask for it.
+        if self.request_total and (not continuing or
+                                   data_binding_name not in self.catchup_totals):
+            properties.UserProperty.append((TOTAL_REQUEST_PROPERTY, 'true'))
         properties.UserProperty.extend(self._catchup_options(end_timestamp))
 
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")

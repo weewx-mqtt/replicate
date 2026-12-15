@@ -148,15 +148,17 @@ continues where the previous one stopped; an empty archive starts at timestamp 0
 everything the responder has.
 
 Each binding is then requested and consumed before the next one, in windows of `limit` records, with
-the records written a batch of 200 per transaction. A progress line follows every `limit` records
-(or every 1000 when `limit` is 0), for the secondary bindings as well.
+the records written a batch of 200 per transaction. The initial request asks the responder for the
+range's total record count, so a progress line follows every `limit` records (or every 1000 when
+`limit` is 0), for the secondary bindings as well, with a percentage and the time left:
 
 ```shell
-  stored 250000, at 2019-03-04 12:35:00 EST, 8.1/s.
+  stored 250000 of 330000 (76%), at 2019-03-04 12:35:00 EST, 8.1/s, 2h 46m left.
 ```
 
-There is no total to report: only the responder knows how many records it has, so the line carries
-no percentage and no estimate of the time left. Each binding ends with what it now holds.
+An older responder omits the count, and the line carries only the stored count and rate. A
+progress line printed before the first metadata arrives has no total either. Each binding ends
+with what it now holds.
 
 ```shell
 weather/wx_binding: stored 250000 records; 330000 records, newest 2025-11-20 00:00:00 EST.

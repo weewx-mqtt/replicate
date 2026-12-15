@@ -25,7 +25,7 @@ def create_thread(logger, thread_error, data_queue, config, config_dict, mqtt_cl
                                                   config, config_dict, mqtt_client)
 
 
-def publish_records(options, records, *, max_limit=0, batch_size=2):
+def publish_records(options, records, *, max_limit=0, batch_size=2, range_count=None):
     """ Publish a response's records with the given request options. """
     config, instance_name, binding_name = create_responder_thread_config_dict()
     data = {
@@ -42,7 +42,10 @@ def publish_records(options, records, *, max_limit=0, batch_size=2):
     with mock.patch('user.mqttreplicate.threading'):
         with mock.patch('user.mqttreplicate.weewx.manager'):
             db_manager = mock.Mock()
+            db_manager.table_name = 'archive'
             db_manager.genBatchRecords.return_value = records
+            if range_count is not None:
+                db_manager.connection.cursor.return_value.fetchone.return_value = (range_count,)
             client = mock.Mock()
             client.publish.return_value = mock.Mock(rc=0, mid=1)
             logger = mock.Mock()
@@ -55,7 +58,8 @@ def publish_records(options, records, *, max_limit=0, batch_size=2):
     return summary, db_manager, client, logger
 
 
-def respond(options, records, *, max_limit=0, batch_size=2, publish_results=None):
+def respond(options, records, *, max_limit=0, batch_size=2, publish_results=None,
+            range_count=None):
     """ Run one response end to end and return its metadata payloads. """
     config, instance_name, binding_name = create_responder_thread_config_dict()
     data = {
@@ -72,7 +76,10 @@ def respond(options, records, *, max_limit=0, batch_size=2, publish_results=None
     with mock.patch('user.mqttreplicate.threading'):
         with mock.patch('user.mqttreplicate.weewx.manager'):
             db_manager = mock.Mock()
+            db_manager.table_name = 'archive'
             db_manager.genBatchRecords.return_value = records
+            if range_count is not None:
+                db_manager.connection.cursor.return_value.fetchone.return_value = (range_count,)
             client = mock.Mock()
             if publish_results is None:
                 client.publish.return_value = mock.Mock(rc=0, mid=1)
@@ -278,6 +285,48 @@ class TestMQTTResponderThread(unittest.TestCase):
         metadata, _ = respond({'metadata': 'true'}, [{'dateTime': index} for index in range(2)])
 
         self.assertNotIn('timestamps', metadata[0])
+
+    def test_respond_includes_the_total_when_requested(self):
+        metadata, _ = respond({'metadata': 'true', 'total': 'true', 'limit': '2'},
+                              [{'dateTime': index} for index in range(5)], range_count=5)
+
+        # The count covers the request's range, including the records beyond the window.
+        self.assertEqual(metadata[0]['total_count'], 5)
+        self.assertEqual(metadata[0]['record_count'], 2)
+        self.assertTrue(metadata[0]['has_more'])
+
+    def test_respond_omits_the_total_without_the_request(self):
+        metadata, _ = respond({'metadata': 'true'},
+                              [{'dateTime': index} for index in range(2)])
+
+        self.assertNotIn('total_count', metadata[0])
+
+    def test_count_range_counts_the_request_range(self):
+        summary, db_manager, _, _ = publish_records(
+            {'metadata': 'true', 'total': 'true', 'end_timestamp': '1700000600'},
+            [{'dateTime': 1}], range_count=1)
+        cursor = db_manager.connection.cursor.return_value
+
+        self.assertEqual(summary.range_count, 1)
+        cursor.execute.assert_called_once_with(
+            'SELECT COUNT(*) FROM archive WHERE dateTime > ? AND dateTime <= ?',
+            [0, 1700000600])
+        cursor.close.assert_called_once_with()
+
+    def test_count_range_has_no_upper_bound_without_an_end_timestamp(self):
+        _, db_manager, _, _ = publish_records(
+            {'metadata': 'true', 'total': 'true'}, [{'dateTime': 1}], range_count=1)
+        cursor = db_manager.connection.cursor.return_value
+
+        cursor.execute.assert_called_once_with(
+            'SELECT COUNT(*) FROM archive WHERE dateTime > ?', [0])
+
+    def test_total_requested_reads_the_request_option(self):
+        self.assertFalse(user.mqttreplicate.MQTTResponderThread._total_requested({}))
+        self.assertFalse(user.mqttreplicate.MQTTResponderThread._total_requested(
+            {'options': {'total': 'false'}}))
+        self.assertTrue(user.mqttreplicate.MQTTResponderThread._total_requested(
+            {'options': {'total': 'true'}}))
 
     def test_respond_retries_a_refused_publish(self):
         metadata, client = respond({'metadata': 'true'}, [{'dateTime': 1}],

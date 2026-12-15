@@ -809,6 +809,42 @@ class TestMQTTRequester(unittest.TestCase):
             properties = SUT.mqtt_client.publish.call_args[1]['properties']
             self.assertIn(('data_binding', instance_name), properties.UserProperty)
             self.assertIn(('metadata', 'true'), properties.UserProperty)
+            self.assertNotIn(('total', 'true'), properties.UserProperty)
+
+    def test_request_records_asks_for_the_total_only_initially(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine, request_total=True)
+            SUT.mqtt_client.publish.reset_mock()
+
+            SUT.request_records(instance_name, 1, 'request/topic', 0)
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertIn(('total', 'true'), properties.UserProperty)
+
+            # Once the responder has reported the total, a continuation does not ask again.
+            SUT.catchup_totals[instance_name] = 7
+            SUT.mqtt_client.publish.reset_mock()
+            SUT.request_records(instance_name, 1, 'request/topic', 100, continuing=True)
+
+            properties = SUT.mqtt_client.publish.call_args[1]['properties']
+            self.assertNotIn(('total', 'true'), properties.UserProperty)
+
+    def test_on_message_metadata_records_the_total(self):
+        mock_engine = mock.Mock()
+        config, instance_name, _ = create_requester_config()
+        metadata = {'chunk': 1, 'record_count': 1, 'first_timestamp': 1,
+                    'last_timestamp': 2, 'final': True, 'total_count': 7}
+
+        with patched_requester():
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+            SUT.data_bindings = {instance_name: {'dbmanager': mock.Mock(), 'type': 'main'}}
+
+            process(SUT, instance_name, metadata, 'metadata')
+
+            self.assertEqual(SUT.catchup_totals, {instance_name: 7})
 
     def test_catchup_options_default_to_unset(self):
         mock_engine = mock.Mock()

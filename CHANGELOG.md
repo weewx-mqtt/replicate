@@ -6,12 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- log_mqtt option works again.
+
+### Changed
+
+### Added
+
+- backfill
+
+- fix
+
+### Removed
+
 - `run_mqttreplicate.py backfill` completes each replicated archive from its newest record to the
   responder's newest, and creates a database that does not exist yet. `fix` repairs the holes
   between existing records, so a new replica — or one whose newest records are behind the primary —
   had to be filled by the driver's startup 'catchup', one committed record at a time. Both commands
   also write a binding's records a batch of 200 per transaction when the requester stores them
   itself (the secondary bindings), rather than one transaction per record.
+
+- The responder can include the requested range's record count (`total_count`) in its metadata when
+  the request asks for it with `total = true`; only the initial request asks, so a windowed catchup
+  counts its range once. `backfill` uses it for the `stored N of M (%) ... left` progress line,
+  falling back to the stored count and rate with an older responder.
 
 - A 'catchup' window that goes unanswered is requested again after `catchup_retry_after` seconds
   (default 60, `0` disables), from the last record received. Previously a request or a response

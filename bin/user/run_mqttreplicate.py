@@ -175,9 +175,10 @@ class BatchedWriter:
     or the requester does (a secondary binding), so it reports the progress.
     """
 
-    def __init__(self, manager, batch_size=STORE_BATCH):
+    def __init__(self, manager, batch_size=STORE_BATCH, total_fn=None):
         self.manager = manager
         self.batch_size = batch_size
+        self.total_fn = total_fn
         self.batch = []
         self.stored = 0
         self.reported = 0
@@ -202,7 +203,10 @@ class BatchedWriter:
             self.flush()
         if self.progress_every and self.stored - self.reported >= self.progress_every:
             self.reported = self.stored
-            print(format_progress(self.stored, self.missing, record['dateTime'],
+            total = self.missing
+            if total is None and self.total_fn is not None:
+                total = self.total_fn()
+            print(format_progress(self.stored, total, record['dateTime'],
                                   time.time() - self.started))
 
     def flush(self):
@@ -225,7 +229,8 @@ def batch_writes(requester):
     writer there batches them too."""
     writers = {}
     for name, data_binding in requester.data_bindings.items():
-        writer = BatchedWriter(data_binding['dbmanager'])
+        writer = BatchedWriter(data_binding['dbmanager'],
+                               total_fn=lambda binding=name: requester.catchup_totals.get(binding))
         data_binding['dbmanager'] = writer
         writers[name] = writer
     return writers
@@ -646,7 +651,8 @@ if __name__ == '__main__':
 
         # The requester opens every configured binding, which creates a database that does not
         # exist yet; that is what makes this the command for a replica's first load.
-        backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False)
+        backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
+                                               request_total=True)
         status = 0
         try:
             writers = batch_writes(backfill)
