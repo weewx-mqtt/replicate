@@ -66,6 +66,9 @@ The first, `Requester`, is a driver, that is the set of secondary databases.
 The second, `Responder`, is a service that is the set of primary databases.
 These each have its own configuration section `[[Requester]]` and `[[Responder]]` respectively.
 
+See [Creating a Replica](https://weewx-mqtt.github.io/replicate/creating-a-replica/) for filling a
+requester's databases the first time: copy them from the primary, or fetch them with `backfill`.
+
 ## Updating
 
 ---

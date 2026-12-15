@@ -168,3 +168,5 @@ Run the command again to continue; it resumes from the newest record, so nothing
 
 Follow it with `holes` to see what is left. Interior gaps that the primary also has no record for
 stay reported, as they are for `fix`.
+The whole procedure for a replica that has no records at all is in
+[Creating a Replica](../../creating-a-replica/).
