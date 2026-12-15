@@ -10,7 +10,7 @@ import configobj
 
 from weecfg.extension import ExtensionInstaller
 
-VERSION = "1.3.0-rc02a"
+VERSION = "1.3.0"
 
 MQTTREPLICATE_CONFIG = """
 [MQTTReplicate]

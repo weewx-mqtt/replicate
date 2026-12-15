@@ -35,7 +35,7 @@ primary records, of the same SQL types. An extension's schema on the primary (sa
 the same module on the replica. Observations the replica's schema does not have are dropped from
 each record as it is written, without an error.
 
-The responder must be version 1.4.0 or later. An earlier one does not send the metadata that ends a
+The responder must be version 1.3.0 or later. An earlier one does not send the metadata that ends a
 response window, so the requester cannot tell a finished archive from a paused one.
 
 ## Copying the databases

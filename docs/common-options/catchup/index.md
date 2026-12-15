@@ -135,7 +135,7 @@ A response with records, with the default options. One message ends the whole re
   "final": true,
   "has_more": false,
   "incomplete": false,
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
@@ -150,7 +150,7 @@ A response with no records. This is how the requester learns that it is already 
   "final": true,
   "has_more": false,
   "incomplete": false,
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
@@ -167,7 +167,7 @@ second ends the response:
   "has_more": false,
   "incomplete": false,
   "timestamps": [1700000100, 1700000400, 1700000700],
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
@@ -181,7 +181,7 @@ second ends the response:
   "has_more": false,
   "incomplete": false,
   "timestamps": [1700001000],
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
@@ -197,7 +197,7 @@ waiting:
   "final": true,
   "has_more": true,
   "incomplete": false,
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
@@ -259,7 +259,7 @@ An incomplete response, after the responder retried the refused publish:
   "has_more": false,
   "incomplete": true,
   "error": "publish refused after 3 attempts",
-  "responder_version": "1.4.0"
+  "responder_version": "1.3.0"
 }
 ```
 
