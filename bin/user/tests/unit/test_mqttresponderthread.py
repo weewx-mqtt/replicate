@@ -45,7 +45,7 @@ def publish_records(options, records, *, max_limit=0, batch_size=2, range_count=
             db_manager.table_name = 'archive'
             db_manager.genBatchRecords.return_value = records
             if range_count is not None:
-                db_manager.connection.cursor.return_value.fetchone.return_value = (range_count,)
+                db_manager.getSql.return_value = (range_count,)
             client = mock.Mock()
             client.publish.return_value = mock.Mock(rc=0, mid=1)
             logger = mock.Mock()
@@ -79,7 +79,7 @@ def respond(options, records, *, max_limit=0, batch_size=2, publish_results=None
             db_manager.table_name = 'archive'
             db_manager.genBatchRecords.return_value = records
             if range_count is not None:
-                db_manager.connection.cursor.return_value.fetchone.return_value = (range_count,)
+                db_manager.getSql.return_value = (range_count,)
             client = mock.Mock()
             if publish_results is None:
                 client.publish.return_value = mock.Mock(rc=0, mid=1)
@@ -305,21 +305,16 @@ class TestMQTTResponderThread(unittest.TestCase):
         summary, db_manager, _, _ = publish_records(
             {'metadata': 'true', 'total': 'true', 'end_timestamp': '1700000600'},
             [{'dateTime': 1}], range_count=1)
-        cursor = db_manager.connection.cursor.return_value
-
         self.assertEqual(summary.range_count, 1)
-        cursor.execute.assert_called_once_with(
+        db_manager.getSql.assert_called_once_with(
             'SELECT COUNT(*) FROM archive WHERE dateTime > ? AND dateTime <= ?',
-            [0, 1700000600])
-        cursor.close.assert_called_once_with()
+            (0, 1700000600))
 
     def test_count_range_has_no_upper_bound_without_an_end_timestamp(self):
         _, db_manager, _, _ = publish_records(
             {'metadata': 'true', 'total': 'true'}, [{'dateTime': 1}], range_count=1)
-        cursor = db_manager.connection.cursor.return_value
-
-        cursor.execute.assert_called_once_with(
-            'SELECT COUNT(*) FROM archive WHERE dateTime > ?', [0])
+        db_manager.getSql.assert_called_once_with(
+            'SELECT COUNT(*) FROM archive WHERE dateTime > ?', (0,))
 
     def test_total_requested_reads_the_request_option(self):
         self.assertFalse(user.mqttreplicate.MQTTResponderThread._total_requested({}))

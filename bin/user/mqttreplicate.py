@@ -770,16 +770,11 @@ class MQTTResponderThread(threading.Thread):
         ''' Count the records in the request's range before the response streams. '''
         dbmanager = self.data_bindings[data['data_binding']]['dbmanager']
         sql = f"SELECT COUNT(*) FROM {dbmanager.table_name} WHERE dateTime > ?"
-        params = [data['start_timestamp']]
+        params = (data['start_timestamp'],)
         if end_timestamp is not None:
             sql += " AND dateTime <= ?"
-            params.append(end_timestamp)
-        cursor = dbmanager.connection.cursor()
-        try:
-            cursor.execute(sql, params)
-            return cursor.fetchone()[0]
-        finally:
-            cursor.close()
+            params += (end_timestamp,)
+        return dbmanager.getSql(sql, params)[0]
 
     @staticmethod
     def _response_limit_reached(summary, limit):

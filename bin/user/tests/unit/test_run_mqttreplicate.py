@@ -23,6 +23,26 @@ import user.run_mqttreplicate
 
 SCRIPT = Path(__file__).resolve().parents[4] / 'bin' / 'user' / 'run_mqttreplicate.py'
 
+def sqlite_manager(connection, table_name='archive'):
+    """ Wrap an sqlite connection in the manager methods the scanner uses. """
+    def get_sql(sql, sqlargs=()):
+        cursor = connection.cursor()
+        try:
+            cursor.execute(sql, sqlargs)
+            return cursor.fetchone()
+        finally:
+            cursor.close()
+
+    def gen_sql(sql, sqlargs=()):
+        cursor = connection.cursor()
+        try:
+            for row in cursor.execute(sql, sqlargs):
+                yield row
+        finally:
+            cursor.close()
+
+    return SimpleNamespace(table_name=table_name, getSql=get_sql, genSql=gen_sql)
+
 class TestRunMQTTReplicate(unittest.TestCase):
     def run_standalone(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *args],
@@ -158,7 +178,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
         connection.executemany('INSERT INTO archive VALUES (?)',
                                [(0,), (300,), (600,), (1200,)])
-        manager = SimpleNamespace(connection=connection, table_name='archive')
+        manager = sqlite_manager(connection)
 
         total, gaps = user.run_mqttreplicate.scan_archive(manager, 300)
 
@@ -169,14 +189,14 @@ class TestRunMQTTReplicate(unittest.TestCase):
         connection = sqlite3.connect(':memory:')
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
         connection.executemany('INSERT INTO archive VALUES (?)', [(0,), (300,), (900,)])
-        manager = SimpleNamespace(connection=connection, table_name='archive')
+        manager = sqlite_manager(connection)
 
         self.assertEqual(user.run_mqttreplicate.archive_extent(manager), (3, 900))
 
     def test_archive_extent_of_an_empty_archive(self):
         connection = sqlite3.connect(':memory:')
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
-        manager = SimpleNamespace(connection=connection, table_name='archive')
+        manager = sqlite_manager(connection)
 
         self.assertEqual(user.run_mqttreplicate.archive_extent(manager), (0, None))
 
@@ -185,7 +205,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
         connection.executemany('INSERT INTO archive VALUES (?)', [(0,), (300,)])
         writers = {'weather/wx_binding': SimpleNamespace(
-            manager=SimpleNamespace(connection=connection, table_name='archive'))}
+            manager=sqlite_manager(connection))}
         requester = configobj.ConfigObj({
             'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
         })
@@ -197,7 +217,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
         connection = sqlite3.connect(':memory:')
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
         writers = {'weather/wx_binding': SimpleNamespace(
-            manager=SimpleNamespace(connection=connection, table_name='archive'))}
+            manager=sqlite_manager(connection))}
         requester = configobj.ConfigObj({
             'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
         })
@@ -208,7 +228,7 @@ class TestRunMQTTReplicate(unittest.TestCase):
     def test_the_backfill_plan_can_select_one_binding(self):
         connection = sqlite3.connect(':memory:')
         connection.execute('CREATE TABLE archive (dateTime INTEGER)')
-        manager = SimpleNamespace(connection=connection, table_name='archive')
+        manager = sqlite_manager(connection)
         writers = {'weather/wx_binding': SimpleNamespace(manager=manager),
                    'weather/mem_binding': SimpleNamespace(manager=manager)}
         requester = configobj.ConfigObj({

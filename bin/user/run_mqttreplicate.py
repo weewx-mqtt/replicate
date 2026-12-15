@@ -171,7 +171,7 @@ def request_gaps(requester, name, ranges, qos, topic):
     return len(ranges)
 
 
-class BatchedWriter:
+class BatchedWriter:  # pylint: disable=too-many-instance-attributes
     """ Write one replica's records a batch per transaction, reporting the progress.
 
     The requester writes a binding's records one at a time, and WeeWX commits every addRecord()
@@ -203,7 +203,7 @@ class BatchedWriter:
         self.status = status
         self.started = time.time()
 
-    def addRecord(self, record):
+    def addRecord(self, record):  # pylint: disable=invalid-name
         """ Buffer one record; the requester writes a binding's records through this. """
         self.batch.append(record)
         self.stored += 1
@@ -333,25 +333,15 @@ def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-m
 
 def scan_archive(manager, interval, tolerance=0):
     """ Return (record count, gaps) for one manager's archive table. """
-    cursor = manager.connection.cursor()
-    try:
-        cursor.execute(f'SELECT COUNT(*) FROM {manager.table_name}')
-        total = cursor.fetchone()[0]
-        cursor.execute(f'SELECT dateTime FROM {manager.table_name} ORDER BY dateTime')
-        gaps = list(find_gaps((row[0] for row in cursor), interval, tolerance))
-    finally:
-        cursor.close()
+    total = manager.getSql(f'SELECT COUNT(*) FROM {manager.table_name}')[0]
+    timestamps = manager.genSql(f'SELECT dateTime FROM {manager.table_name} ORDER BY dateTime')
+    gaps = list(find_gaps((row[0] for row in timestamps), interval, tolerance))
     return total, gaps
 
 
 def archive_extent(manager):
     """ Return (record count, newest timestamp) for one manager's archive table. """
-    cursor = manager.connection.cursor()
-    try:
-        cursor.execute(f'SELECT COUNT(*), MAX(dateTime) FROM {manager.table_name}')
-        return cursor.fetchone()
-    finally:
-        cursor.close()
+    return manager.getSql(f'SELECT COUNT(*), MAX(dateTime) FROM {manager.table_name}')
 
 
 def backfill_plan(writers, requester_section, only=None):
