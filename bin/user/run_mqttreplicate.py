@@ -350,7 +350,8 @@ def fill_gaps(fixer, plans, interval):
     return stored_by_binding
 
 
-def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None, start=None):
+def remaining_gaps(config_dict,  # pylint: disable=too-many-arguments,too-many-positional-arguments
+                   requester_section, interval, tolerance, only=None, start=None):
     """ Re-scan the selected bindings; return {name: number of gaps left}. """
     remaining = {}
     for instance, binding_name, secondary_name in binding_names(requester_section, only):

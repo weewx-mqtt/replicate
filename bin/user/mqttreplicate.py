@@ -562,6 +562,7 @@ class MQTTResponder(weewx.engine.StdService):
         self.mqtt_client.loop_start()
 
     def shutDown(self):
+        """ Stop the responder threads and close the databases. """
         if not self.enabled:
             self.logger.shutdown(self.config.wait_for_thread_shutdown)
             return
@@ -1569,6 +1570,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         return self.config.archive_interval
 
     def genStartupRecords(self, _lastgood_ts):
+        """ Yield the archive records missing from the local database. """
         record_count = 0
         record = {'dateTime': 0}
         for record in self.gen_replica_record(self.config.startup_max_tries,
@@ -1587,6 +1589,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{self._reported_catchup_count()}")
 
     def genArchiveRecords(self, _lastgood_ts):
+        """ Yield the archive records generated since the last good record. """
         yield from self.gen_replica_record(self.config.archive_max_tries,
                                            self.config.archive_wait_before_retry)
 
@@ -1753,6 +1756,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_awaiting.clear()
 
     def genLoopPackets(self):
+        """ Yield the loop packets requested by WeeWX. """
         while True:
             self._process_messages()
 

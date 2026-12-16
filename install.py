@@ -340,7 +340,7 @@ def loader():
     """ Load and return the extension installer. """
     return MQTTReplicateInstaller()
 
-class MQTTReplicateInstaller(ExtensionInstaller):
+class MQTTReplicateInstaller(ExtensionInstaller):  # pylint: disable=too-few-public-methods
     """ The extension installer. """
     def __init__(self):
 
@@ -366,4 +366,4 @@ class MQTTReplicateInstaller(ExtensionInstaller):
         # ToDo: Better service group?
         install_dict['restful_services'] = 'user.mqttreplicate.MQTTResponder'
 
-        super(MQTTReplicateInstaller, self).__init__(install_dict)
+        super().__init__(install_dict)
