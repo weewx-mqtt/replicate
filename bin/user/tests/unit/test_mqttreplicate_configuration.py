@@ -178,6 +178,69 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
 
         self.assertEqual(error_msgs, ['Unknown option, MQTTReplicate-Requester-tls-bogus.'])
 
+    def test_the_requester_field_rules_are_known(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {
+                'weather': {
+                    'wx_binding': {
+                        'type': 'main',
+                        'secondary_data_binding': 'wx_binding',
+                        'ignore_fields': ['rain'],
+                        'replicate_fields': ['outTemp', 'barometer'],
+                        'fields': {
+                            'outTemp': {'name': 'outside_temperature', 'ignore': 'false'},
+                            'rain': {'ignore': 'true'},
+                        },
+                    },
+                },
+            },
+            'Responder': {'enable': 'false'},
+        }))
+
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
+    def test_an_unknown_field_option(self):
+        error_msgs, _ = self._validate(configobj.ConfigObj({
+            'Requester': {
+                'weather': {
+                    'wx_binding': {
+                        'secondary_data_binding': 'wx_binding',
+                        'fields': {'outTemp': {'bogus': '1'}},
+                    },
+                },
+            },
+        }))
+
+        self.assertEqual(error_msgs,
+                         ['Unknown option, MQTTReplicate-Requester-weather-wx_binding-fields-outTemp-bogus.'])
+
+    def test_the_field_placeholder_is_required(self):
+        error_msgs, _ = self._validate(configobj.ConfigObj({
+            'Requester': {
+                'weather': {
+                    'wx_binding': {
+                        'secondary_data_binding': 'wx_binding',
+                        'fields': {'REPLACE_ME': {}},
+                    },
+                },
+            },
+        }))
+
+        self.assertEqual(error_msgs,
+                         ['A value is required for MQTTReplicate-Requester-weather-wx_binding-fields-REPLACE_ME.'])
+
+    def test_the_responder_has_no_field_rules(self):
+        error_msgs, _ = self._validate(configobj.ConfigObj({
+            'Responder': {
+                'enable': 'false',
+                'weather': {'wx_binding': {'type': 'main', 'fields': {}}},
+            },
+        }))
+
+        self.assertEqual(error_msgs,
+                         ['Unknown option, MQTTReplicate-Responder-weather-wx_binding-fields.'])
+
     def test_the_requester_enable_option_is_deprecated(self):
         error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
             'Requester': {'enable': 'false'},

@@ -559,6 +559,56 @@ class TestValidateCrossSide(ValidationHelpers):
         self.assertEqual(out, '')
 
 
+class TestValidateFieldRules(ValidationHelpers):
+    """ The requester's per-binding field rules. """
+
+    def _config_with_binding(self, **field_rules):
+        binding = {'type': 'main', 'secondary_data_binding': 'wx_binding'}
+        binding.update(field_rules)
+        return self._config(requester={'weather': {'wx_binding': binding}},
+                            responder={'enable': 'false'})
+
+    def test_field_rules_are_clean(self):
+        return_code, out, err = self._config_with_binding(
+            ignore_fields='rain', replicate_fields='outTemp, barometer',
+            fields={'outTemp': {'name': 'outside_temperature'}, 'rain': {'ignore': 'true'}})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_a_required_field_cannot_be_ignored(self):
+        return_code, out, _ = self._config_with_binding(ignore_fields='dateTime, rain')
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("The field mapping for 'MQTTReplicate-Requester-weather-wx_binding' cannot ignore 'dateTime'", out)
+
+    def test_a_required_field_cannot_have_a_field_section(self):
+        return_code, out, _ = self._config_with_binding(fields={'usUnits': {'ignore': 'false'}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("cannot configure 'usUnits'", out)
+
+    def test_a_field_cannot_be_renamed_to_a_required_field(self):
+        return_code, out, _ = self._config_with_binding(fields={'outTemp': {'name': 'usUnits'}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("cannot rename 'outTemp' to 'usUnits'", out)
+
+    def test_two_fields_cannot_map_to_the_same_local_name(self):
+        return_code, out, _ = self._config_with_binding(
+            fields={'outTemp': {'name': 'temp'}, 'extraTemp1': {'name': 'temp'}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("maps both 'outTemp' and 'extraTemp1' to 'temp'", out)
+
+    def test_an_invalid_ignore_is_reported(self):
+        return_code, out, _ = self._config_with_binding(fields={'outTemp': {'ignore': 'maybe'}})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("has an invalid 'ignore' for 'outTemp': maybe", out)
+
+
 class TestActions(unittest.TestCase):
     # pylint: disable=consider-using-with
 

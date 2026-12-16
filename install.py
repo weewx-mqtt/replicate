@@ -177,6 +177,27 @@ MQTTREPLICATE_CONFIG = """
                 # This is the target/local database binding
                 secondary_data_binding = wx_binding
 
+                # A comma separated list of responder fields that are not replicated.
+                # This is a short hand notation for having to configure each field and
+                # setting ignore = true in its section.
+                # ignore_fields =
+
+                # A comma separated list of responder fields that are replicated.
+                # This is a short hand notation for having to configure each field and
+                # setting ignore = false in its section. When set, only the listed fields,
+                # plus dateTime and usUnits, are replicated.
+                # replicate_fields =
+
+                # The fields to replicate.
+                # [[[[[fields]]]]]
+                #     [[[[[[outTemp]]]]]]
+                #         # The local WeeWX name of the field.
+                #         # Default is the field name, the config section name.
+                #         name = outside_temperature
+                #         # Controls if the field is replicated.
+                #         # Default is false.
+                #         ignore = false
+
     [[Responder]]
         enable = false
 

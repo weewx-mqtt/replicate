@@ -27,3 +27,21 @@ Default value is 'secondary'.
 This is the target/local database binding.
 It is the binding used by the requester to store the data.
 It must name a binding in the local `[DataBindings]` section.
+
+### ignore_fields
+
+A comma separated list of fields, as published by the responder, that are not replicated.
+This is a short hand notation for having to configure each field and setting `ignore = true` in its section.
+The default is empty.
+
+### replicate_fields
+
+A comma separated list of fields, as published by the responder, that are replicated.
+This is a short hand notation for having to configure each field and setting `ignore = false` in its section.
+When set, only the listed fields, plus `dateTime` and `usUnits`, are replicated.
+The default is empty, meaning every field is replicated unless ignored.
+
+### fields
+
+The `[[[[[fields]]]]]` section configures individual fields, to rename them or to ignore them.
+For additional information see, [the fields section]({{ site.baseurl }}{% link common-options/requester/instance-name/binding-name/fields/field-name/index.md %}).
