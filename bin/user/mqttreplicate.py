@@ -61,6 +61,9 @@ log_direct = mqttcommon.log_direct
 # The subsection name reserved for the connection options, not a replicating instance.
 TLS_SECTION = 'tls'
 
+# Fields WeeWX's addRecord() needs; they cannot be dropped or renamed.
+REQUIRED_FIELDS = ('dateTime', 'usUnits')
+
 # A response message is an archive record unless it carries this property as 'metadata'.
 # Records deliberately omit the property, so an older requester keeps reading them unchanged.
 MESSAGE_TYPE_PROPERTY = 'message_type'
@@ -89,6 +92,101 @@ def _to_int_option(value, default):
     if value is None or value == '':
         value = default
     return to_int(value)
+
+def _field_list(binding, option):
+    ''' A comma separated field name option as a list, without blanks. '''
+    value = binding.get(option)
+    if not value:
+        return []
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    return [name for entry in entries for name in (part.strip() for part in str(entry).split(',')) if name]
+
+def _field_ignore(section, source, binding_key):
+    ''' A field section's 'ignore' option, defaulting to False when absent or blank. '''
+    value = section.get('ignore', False)
+    if value == '':
+        value = False
+    try:
+        return to_bool(value)
+    except ValueError as exception:
+        raise ValueError(f"The field mapping for '{binding_key}' has an invalid 'ignore' "
+                         f"for '{source}': {value}.") from exception
+
+def _require_not_required(name, binding_key, text):
+    ''' Refuse a field rule on a field WeeWX's addRecord() needs. '''
+    if name in REQUIRED_FIELDS:
+        raise ValueError(f"The field mapping for '{binding_key}' {text}")
+
+def _field_sections(binding):
+    ''' The binding's field sections, ignoring anything that is not one. '''
+    sections = binding.get('fields')
+    if not isinstance(sections, dict):
+        return {}
+    return {source: section for source, section in sections.items() if isinstance(section, dict)}
+
+def _field_local_name(source, section, binding_key, targets):
+    ''' The local name of a field section, refusing a duplicate or a required name. '''
+    local = str(section.get('name') or '').strip() or source
+    _require_not_required(local, binding_key,
+                          f"cannot rename '{source}' to '{local}', which is required by WeeWX.")
+    if local in targets:
+        raise ValueError(f"The field mapping for '{binding_key}' maps both '{targets[local]}' and "
+                         f"'{source}' to '{local}'.")
+    targets[local] = source
+    return local
+
+@dataclasses.dataclass
+class FieldMap:
+    ''' Which responder fields a binding replicates, and their local names. '''
+    fields: dict = dataclasses.field(default_factory=dict)
+    ignore_fields: tuple = ()
+    replicate_fields: tuple = ()
+
+    def map_record(self, record):
+        ''' The record with the binding's field rules applied; unchanged without any rules. '''
+        if not (self.fields or self.ignore_fields or self.replicate_fields):
+            return record
+        mapped = {}
+        renamed = {}
+        for source, value in record.items():
+            local = self.local_name(source)
+            if local is None:
+                continue
+            if local == source:
+                mapped[source] = value
+            else:
+                renamed[local] = value
+        # A rename wins over a kept field that already holds its local name.
+        mapped.update(renamed)
+        return mapped
+
+    def local_name(self, source):
+        ''' The local name of a responder field, or None when it is not replicated. '''
+        if source in REQUIRED_FIELDS:
+            return source
+        section = self.fields.get(source)
+        if section is not None:
+            return None if section.get('ignore') else section.get('name') or source
+        if source in self.ignore_fields:
+            return None
+        if self.replicate_fields and source not in self.replicate_fields:
+            return None
+        return source
+
+def parse_field_map(binding, binding_key):
+    ''' Parse a requester binding's field rules into a FieldMap. '''
+    ignore_fields = _field_list(binding, 'ignore_fields')
+    for name in ignore_fields:
+        _require_not_required(name, binding_key, f"cannot ignore '{name}', which is required by WeeWX.")
+    fields = {}
+    targets = {}
+    for source, section in _field_sections(binding).items():
+        _require_not_required(source, binding_key, f"cannot configure '{source}', which is required by WeeWX.")
+        local = _field_local_name(source, section, binding_key, targets)
+        fields[source] = {'name': local, 'ignore': _field_ignore(section, source, binding_key)}
+    return FieldMap(fields=fields,
+                    ignore_fields=tuple(ignore_fields),
+                    replicate_fields=tuple(_field_list(binding, 'replicate_fields')))
 
 class ThreadError(Exception):
     ''' Exception raised when a critical error occurs in a child thread. '''
@@ -338,7 +436,7 @@ class MQTTResponderConfig:
 
 def parse_responder_config(config_dict, logger):
     ''' Parse the responder's configuration options. '''
-    client_id = 'MQTTReplicateRespond-' + str(random.randint(1000, 9999))
+    client_id = 'MQTTReplicateRespond-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     service_dict = config_dict.get('MQTTReplicate', {}).get('Responder', {})
     enabled = to_bool(service_dict.get('enable', True))
@@ -463,7 +561,8 @@ class MQTTResponder(weewx.engine.StdService):
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
         self.mqtt_client.loop_start()
 
-    def shutDown(self):
+    def shutDown(self):  # (WeeWX API name) pylint: disable=invalid-name
+        """ Stop the responder threads and close the databases. """
         if not self.enabled:
             self.logger.shutdown(self.config.wait_for_thread_shutdown)
             return
@@ -997,7 +1096,7 @@ class MQTTRequesterConfig:
 
 def parse_requester_config(config_dict, logger):
     ''' Parse the requester's configuration options. '''
-    client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))
+    client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     stn_dict = config_dict['MQTTReplicate']['Requester']
     exclude_keys = ['password']
@@ -1059,6 +1158,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
         self.main_data_binding = None
         self.data_bindings = {}
+        self.field_maps = {}
         self._build_data_bindings(config_dict)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
@@ -1144,6 +1244,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         ''' Add one data binding, tracking the 'main' binding. '''
         secondary_name = binding['secondary_data_binding']
         data_binding_key = f'{instance_name}/{primary_name}'
+        field_map = parse_field_map(binding, data_binding_key)
         self.data_bindings[data_binding_key] = {}
         self.data_bindings[data_binding_key]['request_topic'] = (f'{self.config.request_topic}/'
                                                                  f'{instance_name}')
@@ -1156,6 +1257,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         db_manager = \
             weewx.manager.open_manager(self.data_bindings[data_binding_key]['manager_dict'],
                                        initialize=binding.get('initialize', True))
+        self._check_field_targets(data_binding_key, field_map, db_manager)
+        self.field_maps[data_binding_key] = field_map
 
         self.data_bindings[data_binding_key]['last_good_timestamp'] = \
             db_manager.lastGoodStamp()
@@ -1167,6 +1270,18 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             if self.main_data_binding is not None:
                 raise ValueError(f"Multiple 'main' data bindings found, {self.main_data_binding}, {data_binding_key}.")
             self.main_data_binding = data_binding_key
+
+    def _check_field_targets(self, data_binding_key, field_map, db_manager):
+        ''' Log a rename whose local name is not a column; addRecord() would drop it silently. '''
+        renamed = {source: section['name'] for source, section in field_map.fields.items()
+                   if not section.get('ignore') and section['name'] != source}
+        if not renamed:
+            return
+        columns = set(db_manager.sqlkeys or [])
+        for source, local in renamed.items():
+            if local not in columns:
+                self.logger.error(None, f"The field mapping for {data_binding_key} renames '{source}' to "
+                                        f"'{local}', which is not a column in the local database.")
 
     def _request_missing_records(self):
         ''' Request any records missing from the secondary bindings. '''
@@ -1301,6 +1416,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
     def _store_record(self, data_binding, record):
         ''' Send one replicated record to its destination, noting it as the newest accepted. '''
+        field_map = self.field_maps.get(data_binding)
+        if field_map is not None:
+            record = field_map.map_record(record)
         self.latest_record[data_binding] = record['dateTime']
         if self.data_bindings[data_binding]['type'] == 'main':
             # For all records from the 'main' db, create an archive_record
@@ -1451,7 +1569,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         """ The archive interval. """
         return self.config.archive_interval
 
-    def genStartupRecords(self, _lastgood_ts):
+    def genStartupRecords(self, _lastgood_ts):  # (WeeWX API name) pylint: disable=invalid-name
+        """ Yield the archive records missing from the local database. """
         record_count = 0
         record = {'dateTime': 0}
         for record in self.gen_replica_record(self.config.startup_max_tries,
@@ -1469,7 +1588,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}"
                          f"{self._reported_catchup_count()}")
 
-    def genArchiveRecords(self, _lastgood_ts):
+    def genArchiveRecords(self, _lastgood_ts):  # (WeeWX API name) pylint: disable=invalid-name
+        """ Yield the archive records generated since the last good record. """
         yield from self.gen_replica_record(self.config.archive_max_tries,
                                            self.config.archive_wait_before_retry)
 
@@ -1635,7 +1755,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_end.clear()
         self.catchup_awaiting.clear()
 
-    def genLoopPackets(self):
+    def genLoopPackets(self):  # (WeeWX API name) pylint: disable=invalid-name
+        """ Yield the loop packets requested by WeeWX. """
         while True:
             self._process_messages()
 
@@ -1647,7 +1768,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             yield {'dateTime': int(self.the_time + 0.5),
                    'usUnits': weewx.US}
 
-    def closePort(self):
+    def closePort(self):  # (WeeWX API name) pylint: disable=invalid-name
         """Run when an engine shutdown is requested."""
         self.logger.info(None, "Shutting down.")
         self.logger.info(None, "Shutting down the loop.")
@@ -1886,6 +2007,29 @@ CONFIG_SPEC_TEXT = """ \
                 # Default is true.
                 initialize = true
 
+                # A comma separated list of responder fields that are not replicated.
+                # This is a short hand notation for having to configure each field and
+                # setting ignore = true in its section.
+                ignore_fields =
+
+                # A comma separated list of responder fields that are replicated.
+                # This is a short hand notation for having to configure each field and
+                # setting ignore = false in its section. When set, only the listed fields,
+                # plus dateTime and usUnits, are replicated.
+                replicate_fields =
+
+                # The fields to replicate.
+                [[[[[fields]]]]]
+                    [[[[[[REPLACE_ME]]]]]]
+                        # The local WeeWX name of the field.
+                        # Default is the field name, the config section name.
+                        name =
+
+                        # Controls if the field is replicated.
+                        # Valid values: true or false
+                        # Default is false.
+                        ignore = false
+
     # Configuration data for the responder (the WeeWX service).
     [[Responder]]
         # Whether the responder is enabled.
@@ -2113,6 +2257,11 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
                                     f"{binding_name}-secondary_data_binding.")
         else:
             self._check_data_binding(target)
+        if side == 'Requester':
+            try:
+                parse_field_map(binding, f'MQTTReplicate-{side}-{instance_name}-{binding_name}')
+            except ValueError as exception:
+                self._error_msgs.append(str(exception))
         return 1 if binding_type == 'main' else 0
 
     def _check_main_count(self, side, mains):

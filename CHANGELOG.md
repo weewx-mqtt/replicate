@@ -57,6 +57,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Broker authentication with `username` and `password`; set both or neither.
 - The install template documents the responder batching options and notes that the requester is
   enabled by the station type.
+- A requester binding can replicate a subset of the responder's archive fields and rename them
+  into its local database: `ignore_fields` and `replicate_fields` on the binding, and a
+  `[[[[[fields]]]]]` section per field with `name` and `ignore`. `dateTime` and `usUnits` are always
+  kept, and a rename to a column the local database lacks is logged at startup. The responder is
+  unchanged.
 
 ## [1.1.0]
 

@@ -11,6 +11,7 @@ import json
 import unittest
 import mock
 
+import contextlib
 import queue
 
 from collections import namedtuple
@@ -49,6 +50,173 @@ def create_message(data_binding, record, message_type=None, topic=None):
         'payload': json.dumps(record).encode('utf-8'),
     }
     return namedtuple('msg', msg_dict.keys())(**msg_dict)
+
+
+@contextlib.contextmanager
+def requester_with_fields(topic_overrides=None, sqlkeys=()):
+    """ Build a requester whose secondary binding has the given field rules. """
+    mock_engine = mock.Mock()
+    config, instance_name, primary_name = create_requester_config(
+        topic_overrides=topic_overrides or {})
+    key = f'{instance_name}/{primary_name}'
+
+    with patched_requester() as mocks:
+        db_manager = mock.Mock()
+        db_manager.sqlkeys = list(sqlkeys)
+        mocks.manager.open_manager.return_value = db_manager
+        SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+        SUT.data_bindings[key]['type'] = 'secondary'
+        yield SUT, key, db_manager, mocks
+
+
+def assert_requester_rejects(test_case, topic_overrides, message):
+    """ The requester must refuse a binding whose field rules it cannot honor. """
+    config, _, _ = create_requester_config(topic_overrides=topic_overrides)
+
+    with patched_requester():
+        with test_case.assertRaises(ValueError) as error:
+            user.mqttreplicate.MQTTRequester(config, mock.Mock())
+
+    test_case.assertIn(message, str(error.exception))
+
+
+class TestMQTTRequesterFieldMapping(unittest.TestCase):
+    """ The requester replicates a binding's chosen fields under their chosen local names. """
+
+    RECORD = {'dateTime': 1000, 'usUnits': 1, 'outTemp': 50.0, 'rain': 0.2, 'barometer': 29.9}
+
+    def test_replicate_fields_keeps_only_the_listed_fields(self):
+        with requester_with_fields({'replicate_fields': ['outTemp', 'rain']}) as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outTemp': 50.0, 'rain': 0.2})
+
+    def test_ignore_fields_drops_the_listed_fields(self):
+        with requester_with_fields({'ignore_fields': ['barometer']}) as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outTemp': 50.0, 'rain': 0.2})
+
+    def test_ignore_fields_wins_over_replicate_fields(self):
+        with requester_with_fields({'replicate_fields': ['outTemp', 'rain'],
+                                    'ignore_fields': ['rain']}) as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outTemp': 50.0})
+
+    def test_a_binding_without_field_rules_stores_the_record_unchanged(self):
+        with requester_with_fields() as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(self.RECORD)
+
+    def test_a_field_section_renames_a_field(self):
+        overrides = {'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outside_temperature']) \
+                as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outside_temperature': 50.0, 'rain': 0.2, 'barometer': 29.9})
+
+    def test_a_field_section_keeps_a_field_the_whitelist_omits(self):
+        overrides = {'replicate_fields': ['rain'],
+                     'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outside_temperature']) \
+                as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outside_temperature': 50.0, 'rain': 0.2})
+
+    def test_a_field_section_keeps_a_field_ignore_fields_drops(self):
+        overrides = {'ignore_fields': ['outTemp'],
+                     'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outside_temperature']) \
+                as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outside_temperature': 50.0, 'rain': 0.2, 'barometer': 29.9})
+
+    def test_a_field_section_can_ignore_a_listed_field(self):
+        overrides = {'replicate_fields': ['outTemp', 'rain'],
+                     'fields': {'rain': {'ignore': 'true'}}}
+        with requester_with_fields(overrides) as (SUT, key, db_manager, _mocks):
+            process(SUT, key, self.RECORD)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outTemp': 50.0})
+
+    def test_field_mapping_applies_to_the_main_binding(self):
+        config, instance_name, primary_name = create_requester_config(
+            topic_overrides={'fields': {'outTemp': {'name': 'outside_temperature'}}})
+
+        with patched_requester() as mocks:
+            db_manager = mock.Mock()
+            db_manager.sqlkeys = ['dateTime', 'usUnits', 'outside_temperature']
+            mocks.manager.open_manager.return_value = db_manager
+            SUT = user.mqttreplicate.MQTTRequester(config, mock.Mock())
+            process(SUT, f'{instance_name}/{primary_name}', self.RECORD)
+
+            self.assertEqual(SUT.data_queue.get_nowait(),
+                             (1000, {'dateTime': 1000, 'usUnits': 1, 'outside_temperature': 50.0,
+                                     'rain': 0.2, 'barometer': 29.9}))
+
+    def test_a_released_held_record_is_mapped(self):
+        overrides = {'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outside_temperature']) \
+                as (SUT, key, db_manager, _mocks):
+            SUT.latest_record[key] = 900
+            SUT.held_records[key] = [self.RECORD]
+
+            SUT._release_held_records(key)
+
+        db_manager.addRecord.assert_called_once_with(
+            {'dateTime': 1000, 'usUnits': 1, 'outside_temperature': 50.0, 'rain': 0.2, 'barometer': 29.9})
+
+    def test_date_time_cannot_be_ignored(self):
+        assert_requester_rejects(self, {'ignore_fields': ['dateTime']},
+                                 "cannot ignore 'dateTime'")
+
+    def test_a_required_field_cannot_have_a_field_section(self):
+        assert_requester_rejects(self, {'fields': {'usUnits': {'name': 'units'}}},
+                                 "cannot configure 'usUnits'")
+
+    def test_a_field_cannot_be_renamed_to_a_required_field(self):
+        assert_requester_rejects(self, {'fields': {'outTemp': {'name': 'usUnits'}}},
+                                 "cannot rename 'outTemp' to 'usUnits'")
+
+    def test_two_fields_cannot_map_to_the_same_local_name(self):
+        assert_requester_rejects(
+            self,
+            {'fields': {'outTemp': {'name': 'temp'}, 'extraTemp1': {'name': 'temp'}}},
+            "maps both 'outTemp' and 'extraTemp1' to 'temp'")
+
+    def test_an_invalid_ignore_is_rejected(self):
+        assert_requester_rejects(self, {'fields': {'outTemp': {'ignore': 'maybe'}}},
+                                 "has an invalid 'ignore' for 'outTemp': maybe")
+
+    def test_a_rename_to_a_missing_column_is_logged(self):
+        overrides = {'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outTemp']) \
+                as (_SUT, _key, _db_manager, mocks):
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+
+        self.assertTrue(any("renames 'outTemp' to 'outside_temperature'" in message
+                            for message in messages), messages)
+        self.assertTrue(any('not a column' in message for message in messages), messages)
+
+    def test_a_rename_to_an_existing_column_is_not_logged(self):
+        overrides = {'fields': {'outTemp': {'name': 'outside_temperature'}}}
+        with requester_with_fields(overrides, sqlkeys=['dateTime', 'usUnits', 'outside_temperature']) \
+                as (_SUT, _key, _db_manager, mocks):
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+
+        self.assertFalse(any('not a column' in message for message in messages), messages)
 
 class TestMQTTRequester(unittest.TestCase):
     def test_init(self):
