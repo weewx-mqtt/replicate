@@ -310,8 +310,17 @@ def scan_plan(config_dict, requester_section, interval, options):
     return plans, failed
 
 
+def format_fix_stored(stored_by_binding):
+    """ The summary lines for the records stored by a fix run. """
+    total = sum(stored_by_binding.values())
+    lines = [f'Stored {total} archive {record_word(total)}.']
+    for name, count in stored_by_binding.items():
+        lines.append(f'  {name}: {count} {record_word(count)}.')
+    return lines
+
+
 def fill_gaps(fixer, plans, interval):
-    """ Fill the gaps one at a time; return how many records were stored.
+    """ Fill the gaps one at a time; return how many records each binding stored.
 
     Only one catchup per binding may be in flight: the requester keeps the window start, end and
     continuation per binding, so overlapping requests for the same binding would overwrite each
@@ -319,11 +328,12 @@ def fill_gaps(fixer, plans, interval):
     # A gap of a million records takes hours, so its progress is reported every window; without
     # a 'limit' there is one response for the whole gap, hence the record count.
     progress_every = fixer.config.limit or PROGRESS_RECORDS
-    stored = 0
+    stored_by_binding = {}
     for index, (name, gaps) in enumerate(plans, 1):
         status = format_binding_status(name, index, len(plans))
         writer = fixer.data_bindings[name]['dbmanager']
         topic = fixer.data_bindings[name]['request_topic']
+        stored = 0
         for (previous, missing), (start, end) in zip(gaps, gap_requests(gaps, interval)):
             writer.start_range(missing, progress_every, status)
             request_gaps(fixer, name, [(start, end)], fixer.config.publish_qos, topic)
@@ -336,7 +346,8 @@ def fill_gaps(fixer, plans, interval):
             stored += gap_stored
             print(f'{status}: gap after {format_timestamp(previous)}: '
                   f'stored {gap_stored} of {missing}.')
-    return stored
+        stored_by_binding[name] = stored
+    return stored_by_binding
 
 
 def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None, start=None):
@@ -672,7 +683,8 @@ if __name__ == '__main__':
             stored = fill_gaps(fixer, plans, interval)
         finally:
             fixer.closePort()
-        print(f'Stored {stored} archive records.')
+        for line in format_fix_stored(stored):
+            print(line)
 
         remaining = remaining_gaps(config_dict, requester_section, interval,
                                    options.tolerance, options.binding,

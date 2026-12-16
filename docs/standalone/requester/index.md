@@ -110,7 +110,8 @@ prefixed with the binding and its position among the bindings being repaired.
   weather/wx_binding (1 of 4): stored 250000 of 1080000 (23%), at 2019-03-04 12:35:00 EST, 8.1/s, 28h 34m left.
 ```
 
-Afterwards the command scans again and reports the gaps that remain, for each binding.
+Afterwards the command prints the records stored for each binding and scans again to report the
+gaps that remain.
 
 The exit status is 0 when no gaps remain, 1 when some do, and 2 when a binding could not be scanned.
 
