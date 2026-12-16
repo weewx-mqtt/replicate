@@ -19,8 +19,9 @@ WeeWX extension **MQTTReplicate**: replicates WeeWX archive data over MQTT v5 re
 - `bin/user/mqttreplicate.py` — almost all the code (~1100 lines): the Requester driver, the
   Responder service, the paho wrapper, the responder threads, and queued logging (see Architecture).
 - `bin/user/tests/unit/` — the only test suite; there are no func/integ/e2e directories.
-- `bin/user/run_mqttreplicate.py` — standalone runner (Requester/Responder) used from `tmp/`
-  scripts; distinct from the module's own `__main__` CLI.
+- `bin/user/run_mqttreplicate.py` — standalone runner: `requester`, `responder`, and the repair
+  commands `holes`, `fix` and `backfill`; used from `tmp/` scripts, distinct from the module's own
+  `__main__` CLI.
 - `docs/` — Jekyll site; the project README is `docs/readme.md`, not a root `README.md`
   (docs-first). `docs/_site` is generated — don't hand-edit it.
 - `tmp/` — local, gitignored configs and scripts; not part of the shipped extension.
@@ -90,10 +91,23 @@ source .devenv
   keeps a pool of threads over the request queue, joined on shutdown; the pool threads publish through
   the service's shared client, bounded by a fixed in-flight window (`throttle_count`) and confirmed via
   `MQTTMessageInfo.wait_for_publish`.
-- **The Requester's SQLite managers belong to the driver thread.** paho's callbacks only queue
-  records; `genLoopPackets`, `gen_replica_record` (before each main record) and `closePort` write
-  them. Never call `addRecord()` from `_on_message`: SQLite connections are bound to the thread that
-  opened them, and both the callback write and a cross-thread `close()` raise `ProgrammingError`.
+- **The Requester's SQLite managers belong to the driver thread.** paho's `_on_message` only
+  queues the message; `_process_messages()` parses and routes it, and runs on the driver thread
+  (from `gen_replica_record`'s wait, `genLoopPackets` and `closePort`), which also writes the
+  secondary records. Never parse or call `addRecord()` from `_on_message`: SQLite connections are
+  bound to the thread that opened them, and both a callback write and a cross-thread `close()`
+  raise `ProgrammingError`.
+- **A catchup can run window by window.** With `limit` set, the responder stops at that many
+  records (or its `max_limit`) and reports `has_more` plus the last timestamp; the requester then
+  asks for the next window from `last_timestamp + 1`, but only once the previous window's queued
+  records have been consumed. The pending entry is per catchup, not per window, so the completion
+  sentinel is queued only when the last window reports no more.
+- **Live archive records are held while their binding catches up.** Catchup responses
+  (`response_topic`) and the primary's live archive records (`archive_topic`) arrive on the same
+  queue and are drained by the same thread. A live record for a binding in `pending_catchup` goes to
+  `held_records` instead of being stored, so `MAX(dateTime)` stays at the backfill position and an
+  interrupted catchup resumes there; it is released when the final metadata arrives (only records
+  newer than `latest_record` are stored) and on the retry timeout, and `closePort()` drops it.
 - **Config contract:** each side must have **exactly one** binding with `type = main`
   (0 or 2+ raise `ValueError` at construction). The Requester instance/binding names
   (e.g. `[[[weewx]]]`/`[[[[wx_binding]]]]`) must match the Responder's, but that pairing

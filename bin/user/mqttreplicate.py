@@ -45,7 +45,7 @@ if getattr(weewx_common, 'WEEWX_COMMON_API', (0, 0)) < (1, 2):
     raise ImportError("user.weewx_common is too old. An older weewx-mqtt extension likely overwrote it during"
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
-VERSION = "1.3.0-rc02a"
+VERSION = "1.3.0-rc03a"
 DRIVER_NAME = 'MQTTRequester'
 DRIVER_VERSION = VERSION
 REQUEST_TOPIC = 'replicate/request'
@@ -57,6 +57,38 @@ CONNECT_TIMEOUT = 30
 
 # Kept as a module alias so callers and tests keep their existing patch point.
 log_direct = mqttcommon.log_direct
+
+# The subsection name reserved for the connection options, not a replicating instance.
+TLS_SECTION = 'tls'
+
+# A response message is an archive record unless it carries this property as 'metadata'.
+# Records deliberately omit the property, so an older requester keeps reading them unchanged.
+MESSAGE_TYPE_PROPERTY = 'message_type'
+MESSAGE_TYPE_METADATA = 'metadata'
+# The request property that asks the responder for the metadata messages.
+METADATA_REQUEST_PROPERTY = 'metadata'
+# The request property that asks the responder for the request range's record count.
+TOTAL_REQUEST_PROPERTY = 'total'
+
+# How many times a refused publish is retried before the response is abandoned.
+PUBLISH_ATTEMPTS = 3
+
+# How long the requester waits for paho to write its queued requests at shutdown.
+SHUTDOWN_WRITE_TIMEOUT = 2
+
+# Queued when the last 'catchup' request completes, so the driver thread wakes instead of
+# waiting out the retry timeout. The infinite timestamp sorts it after every record.
+CATCHUP_COMPLETE = (float('inf'), None)
+
+def _instance_names(section):
+    ''' The replicating instance subsections; 'tls' is reserved for the connection options. '''
+    return [name for name in section.sections if name != TLS_SECTION]
+
+def _to_int_option(value, default):
+    ''' Parse an integer option; a blank value falls back to the default. '''
+    if value is None or value == '':
+        value = default
+    return to_int(value)
 
 class ThreadError(Exception):
     ''' Exception raised when a critical error occurs in a child thread. '''
@@ -219,6 +251,20 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
 
     # The wrappers of the  client methods are next
 
+    def set_credentials(self, username, password):
+        ''' Set the credentials used to authenticate with the broker. '''
+        mqttcommon.apply_credentials(self.client, username, password)
+
+    def set_tls(self, tls_dict):
+        ''' Configure TLS when the section is present and enabled. '''
+        if not tls_dict or not to_bool(tls_dict.get('enable', True)):
+            return
+
+        def format_error(option, value):
+            return f"Invalid '{option}', {value}."
+
+        mqttcommon.configure_tls(self.client, tls_dict, format_error=format_error)
+
     def connect(self, host, port, keepalive):
         ''' Connect to the MQTT server. '''
         mqttcommon.connect(self.client, mqttcommon.API_V2_MQTT5, host=host, port=port, keepalive=keepalive)
@@ -241,6 +287,19 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
         ''' Stop paho's network loop thread. '''
         return self.client.loop_stop()
 
+    def wait_for_pending_writes(self, timeout):
+        ''' Wait for paho to write its queued packets; True when none are left.
+
+        A QoS 0 publish is confirmed as soon as it is queued, so a confirmed publish says
+        nothing about whether the network thread has written it. want_write() is paho's own
+        check for data still waiting to be written. '''
+        deadline = time.time() + timeout
+        while self.client.want_write():
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
     def publish(self, topic, data, qos, retain, properties=None):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         ''' Publish a MQTT message. '''
         return self.client.publish(topic, data, qos, retain, properties)
@@ -261,11 +320,16 @@ class MQTTResponderConfig:
     delta: int = None
     batch_size: int = None
     batch_sleep: float = None
+    max_limit: int = None
+    inflight_limit: int = None
     wait_for_inflight: int = None
     log_msg_count: int = None
     host: str = None
     port: int = None
     keepalive: int = None
+    username: str = None
+    password: str = None
+    tls: dict = None
     subscribe_qos: int = None
     publish_qos: int = None
     max_responder_threads: int = None
@@ -290,13 +354,14 @@ def parse_responder_config(config_dict, logger):
     sanitized_service_dict = {k: service_dict[k] for k in set(list(service_dict.keys())) - set(exclude_keys)}
     logger.debug(None, f"Sanitized configuration (removed: {', '.join(exclude_keys)}): {sanitized_service_dict}.")
 
-    if len(service_dict.sections) > 1:
+    instance_names = _instance_names(service_dict)
+    if len(instance_names) > 1:
         raise AttributeError("Only one instance is allowed.")
 
-    if not service_dict.sections:
+    if not instance_names:
         raise AttributeError("At least one instance is required.")
 
-    instance_name = service_dict.sections[0]
+    instance_name = instance_names[0]
     # request_topic is a prefix on both sides; the instance name is what keeps
     # instances on a shared broker apart.
     request_topic = service_dict.get('request_topic', REQUEST_TOPIC)
@@ -310,11 +375,17 @@ def parse_responder_config(config_dict, logger):
         delta=to_int(service_dict.get('delta', 60)),
         batch_size=to_int(service_dict.get('batch_size', 200)),
         batch_sleep=to_float(service_dict.get('batch_sleep', 0.1)),
+        max_limit=_to_int_option(service_dict.get('max_limit'), 0) or 0,
+        # 0 means no limit, which PublishTracker spells as None.
+        inflight_limit=_to_int_option(service_dict.get('inflight_limit'), 50) or None,
         wait_for_inflight=to_int(service_dict.get('wait_for_inflight', 2)),
         log_msg_count=to_int(service_dict.get('log_msg_count', 1000)),
         host=service_dict.get('host', 'localhost'),
         port=to_int(service_dict.get('port', 1883)),
         keepalive=to_int(service_dict.get('keepalive', 60)),
+        username=service_dict.get('username') or None,
+        password=service_dict.get('password') or None,
+        tls=service_dict.get(TLS_SECTION),
         subscribe_qos=to_int(service_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(service_dict.get('publish_qos', 1)),
         max_responder_threads=to_int(service_dict.get('max_responder_threads', 1)),
@@ -366,6 +437,8 @@ class MQTTResponder(weewx.engine.StdService):
         self.bind(weewx.NEW_ARCHIVE_RECORD, self.new_archive_record)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
+        self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log
@@ -427,6 +500,8 @@ class MQTTResponder(weewx.engine.StdService):
 
         # Disconnect before stopping the loop, so the DISCONNECT packet gets sent.
         self.logger.info(None, 'Shutting down the loop.')
+        if not self.mqtt_client.wait_for_pending_writes(self.config.wait_for_inflight):
+            self.logger.error(None, 'Not every queued message was written before disconnecting.')
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
 
@@ -475,7 +550,7 @@ class MQTTResponder(weewx.engine.StdService):
             # paho's network thread must not die on a callback exception.
             self.logger.error(None, f"Subscribing failed with {type(exception)} and reason {exception}.")
 
-    def _on_log(self, _client, _userdata, level, msg):
+    def _on_log(self, _userdata, level, msg):
         self.mqtt_logger.get(level, self.logger.info)(None, f"({self.config.client_id}) MQTT log: {msg}")
 
     def _on_message(self, _userdata, msg):
@@ -526,6 +601,7 @@ class MQTTResponder(weewx.engine.StdService):
             data = {'topic': response_topic,
                     'start_timestamp': start_timestamp,
                     'data_binding': data_binding,
+                    'options': dict(user_property),
                     'properties': properties}
             self.data_queue.put(data)
             self.logger.debug(None, f'Request with data binding {data_binding}, '
@@ -533,6 +609,42 @@ class MQTTResponder(weewx.engine.StdService):
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Request message failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
+
+@dataclasses.dataclass
+class ResponseSummary:
+    ''' What one response has published, and the chunk the next metadata message covers. '''
+    chunk_size: int = 0
+    chunk: int = 1
+    record_count: int = 0
+    first_timestamp: int = None
+    last_timestamp: int = None
+    total_count: int = 0
+    range_count: int = None
+    has_more: bool = False
+    incomplete: bool = False
+    error: str = None
+    timestamps: list = dataclasses.field(default_factory=list)
+
+    def add(self, timestamp):
+        ''' Add one sent record. '''
+        self.record_count += 1
+        self.total_count += 1
+        if self.first_timestamp is None:
+            self.first_timestamp = timestamp
+        self.last_timestamp = timestamp
+        self.timestamps.append(timestamp)
+
+    def chunk_full(self):
+        ''' Whether the current chunk holds every record it may report. '''
+        return bool(self.chunk_size) and self.record_count >= self.chunk_size
+
+    def start_chunk(self):
+        ''' Start the next chunk once the current one has been reported. '''
+        self.chunk += 1
+        self.record_count = 0
+        self.first_timestamp = None
+        self.last_timestamp = None
+        self.timestamps = []
 
 class MQTTResponderThread(threading.Thread):
     # (thread state) pylint: disable=too-many-instance-attributes
@@ -565,9 +677,10 @@ class MQTTResponderThread(threading.Thread):
             self.data_bindings[data_binding_key]['manager_dict'] = \
                 weewx.manager.get_manager_dict_from_config(config_dict, data_binding_name)
 
-        # The window is unbounded: each catchup batch is drained before the next, so
-        # pacing comes from the batch boundary rather than a per-publish wait.
-        self.inflight = mqttcommon.PublishTracker(max_outstanding=None)
+        # Each publish is tracked before the next is handed to paho, so a full window waits
+        # for the oldest instead of letting paho's own queue grow without bound. The batch
+        # boundary still drains and paces the whole batch.
+        self.inflight = mqttcommon.PublishTracker(max_outstanding=config.inflight_limit)
 
     def run(self):
         ''' Publish the data. '''
@@ -601,56 +714,214 @@ class MQTTResponderThread(threading.Thread):
         self.logger.info(None, "Responder thread is shut down.")
 
     def _respond(self, data):
-        ''' Respond to one request by publishing its records. '''
+        ''' Respond to one request by publishing its records and the metadata. '''
         self.logger.debug(None, f"In MQTTResponderThread.run request: {data}")
 
-        record_count = self._publish_records(data)
+        summary = self._publish_records(data)
+        if self._metadata_requested(data):
+            self._publish_metadata(data, summary, final=True)
 
         self.logger.info(None, f'Responding/publishing topic {data["topic"]} '
                          f'data_binding {data["data_binding"]} '
                          f'qos {self.config.publish_qos} '
                          f'properties {data["properties"]} '
-                         f'with records: {record_count}.')
+                         f'with records: {summary.total_count}.')
         self._flush_inflight(data)
 
     def _publish_records(self, data):
-        ''' Publish the batch of records for one request; return the record count. '''
-        record_count = 0
+        ''' Publish the records for one request; return what was sent. '''
+        summary = ResponseSummary(chunk_size=self._request_chunk(data))
+        publish_metadata = self._metadata_requested(data)
+        end_timestamp = self._request_count(data, 'end_timestamp')
+        limit = self._response_limit(data)
+        self._record_range_count(data, summary, end_timestamp, publish_metadata)
+        self._publish_range_total(data, summary)
         self.logger.debug(None, f'Responding/publishing topic {data["topic"]} '
                           f'data_binding {data["data_binding"]} '
                           f'qos {self.config.publish_qos} '
-                          f'properties {data["properties"]}')
-        for record in self.data_bindings[data['data_binding']]['dbmanager']\
-                .genBatchRecords(data['start_timestamp']):
-            record_count += 1
-            mqtt_message_info = self._publish_record(data, record)
-            if mqtt_message_info is not None:
-                self._track_inflight(mqtt_message_info)
+                          f'properties {data["properties"]} '
+                          f'end_timestamp {end_timestamp} limit {limit} chunk {summary.chunk_size}')
 
-            if record_count % self.config.log_msg_count == 0:
-                self.logger.info(None, f"{record_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
-                                 "have been published.")
+        records = iter(self.data_bindings[data['data_binding']]['dbmanager']
+                       .genBatchRecords(data['start_timestamp'], end_timestamp))
+        record = next(records, None)
+        while record is not None:
+            if not self._publish_one(data, record, summary):
+                break
+            # One record ahead, so the last chunk is reported as the final metadata,
+            # never as a checkpoint followed by an empty end.
+            record = next(records, None)
+            if record is None:
+                break
+            if self._response_limit_reached(summary, limit):
+                summary.has_more = True
+                break
+            if publish_metadata and summary.chunk_full():
+                self._publish_metadata(data, summary, final=False)
+                summary.start_chunk()
 
-            self._pace_batch(data, record_count)
+        return summary
 
-        return record_count
+    def _record_range_count(self, data, summary, end_timestamp, publish_metadata):
+        ''' Count the request's range when the metadata will carry it. '''
+        if publish_metadata and self._total_requested(data):
+            summary.range_count = self._count_range(data, end_timestamp)
+
+    def _publish_range_total(self, data, summary):
+        ''' Send the range's total before the records, so the first progress line has it. '''
+        if summary.range_count is not None:
+            self._publish_metadata(data, summary, final=False)
+            summary.start_chunk()
+
+    def _count_range(self, data, end_timestamp):
+        ''' Count the records in the request's range before the response streams. '''
+        dbmanager = self.data_bindings[data['data_binding']]['dbmanager']
+        sql = f"SELECT COUNT(*) FROM {dbmanager.table_name} WHERE dateTime > ?"
+        params = (data['start_timestamp'],)
+        if end_timestamp is not None:
+            sql += " AND dateTime <= ?"
+            params += (end_timestamp,)
+        return dbmanager.getSql(sql, params)[0]
+
+    @staticmethod
+    def _response_limit_reached(summary, limit):
+        ''' Whether the response has sent every record it was asked for.
+
+        The record is already in hand, so a stop here means the responder has more to send. '''
+        return bool(limit) and summary.total_count >= limit
+
+    def _publish_one(self, data, record, summary):
+        ''' Publish one record, track it, log the progress and pace the batch.
+
+        Returns False when the response cannot continue: a record that paho refuses after the
+        retries must not be dropped silently. '''
+        mqtt_message_info = self._publish_record(data, record)
+        if mqtt_message_info is None:
+            summary.incomplete = True
+            summary.error = f'publish refused after {PUBLISH_ATTEMPTS} attempts'
+            return False
+
+        summary.add(record['dateTime'])
+        self._track_inflight(mqtt_message_info)
+
+        if summary.total_count % self.config.log_msg_count == 0:
+            self.logger.info(None, f"{summary.total_count} 'catchup' records {weeutil.weeutil.timestamp_to_string(record['dateTime'])} "
+                             "have been published.")
+
+        self._pace_batch(data, summary.total_count)
+        return True
+
+    def _request_chunk(self, data):
+        ''' How often to report progress: the request's chunk, never finer than one batch. '''
+        chunk = self._request_count(data, 'chunk') or 0
+        if not chunk:
+            return 0
+        return max(chunk, self.config.batch_size or 1)
+
+    def _response_limit(self, data):
+        ''' The records to send in this response: the request's limit, capped by max_limit.
+
+        The range and the window are separate: an end timestamp ends the catchup at that record,
+        while the limit ends each response and reports that more are available. Without the
+        limit the responder would stream a whole range in one response, which is what overflows
+        the broker's queue for the slow consumer the limit exists to protect. '''
+        requested = self._request_count(data, 'limit') or 0
+        if not self.config.max_limit:
+            return requested
+        if not requested:
+            return self.config.max_limit
+        return min(requested, self.config.max_limit)
+
+    def _request_count(self, data, name):
+        ''' A non-negative integer request option, or None when it is absent or unusable. '''
+        value = data.get('options', {}).get(name)
+        if value is None or value == '':
+            return None
+        try:
+            count = to_int(value)
+        except (TypeError, ValueError):
+            count = None
+        if count is None or count < 0:
+            self.logger.error(None, f"Ignoring the '{name}' request option: {value}.")
+            return None
+        return count
 
     def _publish_record(self, data, record):
-        ''' Publish one catchup record; return its message info, or None on a refused publish. '''
+        ''' Publish one catchup record, retrying a refused publish; None when it keeps failing.
+
+        paho refuses a publish when its own queue is full or the client is not connected.
+        Draining what is already in flight makes room, so the record is retried rather than
+        dropped. '''
         payload = json.dumps(record)
         self.logger.debug(None, f"Responding/publishing on topic {data['topic']}, properties {data['properties']}, payload: {payload}.")
+        for _attempt in range(PUBLISH_ATTEMPTS):
+            mqtt_message_info = self._publish_payload(data, payload, data['properties'])
+            if mqtt_message_info.rc == 0:
+                return mqtt_message_info
+            self._flush_inflight(data)
+        return None
+
+    def _publish_metadata(self, data, summary, final):
+        ''' Publish a metadata message for the records the summary currently covers. '''
+        metadata = self._metadata_payload(data, summary, final)
+        payload = json.dumps(metadata)
+        properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
+        properties.UserProperty = [
+            ('data_binding', data['data_binding']),
+            (MESSAGE_TYPE_PROPERTY, MESSAGE_TYPE_METADATA),
+        ]
+        self.logger.debug(None, f"Responding/publishing metadata on topic {data['topic']}, properties {properties}, payload: {payload}.")
+        mqtt_message_info = self._publish_payload(data, payload, properties)
+        if mqtt_message_info.rc == 0:
+            self._track_inflight(mqtt_message_info)
+        return mqtt_message_info
+
+    def _metadata_payload(self, data, summary, final):
+        ''' The metadata message body; the timestamps are only included when requested. '''
+        metadata = {'chunk': summary.chunk,
+                    'record_count': summary.record_count,
+                    'first_timestamp': summary.first_timestamp,
+                    'last_timestamp': summary.last_timestamp,
+                    'final': final,
+                    'has_more': summary.has_more if final else False,
+                    'incomplete': summary.incomplete,
+                    'responder_version': VERSION}
+        if summary.range_count is not None:
+            metadata['total_count'] = summary.range_count
+        if summary.error:
+            metadata['error'] = summary.error
+        if self._timestamps_requested(data):
+            metadata['timestamps'] = summary.timestamps
+        return metadata
+
+    @staticmethod
+    def _timestamps_requested(data):
+        ''' Whether the request asked for the record timestamps in the metadata. '''
+        return to_bool(data.get('options', {}).get('timestamps', False))
+
+    @staticmethod
+    def _total_requested(data):
+        ''' Whether the request asked for the total number of records in its range. '''
+        return to_bool(data.get('options', {}).get(TOTAL_REQUEST_PROPERTY, False))
+
+    def _publish_payload(self, data, payload, properties):
+        ''' Publish a payload; the returned message info carries paho's result code. '''
         mqtt_message_info = self.mqtt_client.publish(data['topic'],
                                                      payload,
                                                      self.config.publish_qos,
                                                      False,
-                                                     properties=data['properties'])
+                                                     properties=properties)
         if mqtt_message_info.rc > 0:
             self.logger.error(None, f"Error {int(mqtt_message_info.rc)}, "
                               f"{paho.mqtt.client.error_string(mqtt_message_info.rc)} "
                               f"responding/publishing on topic {data['topic']}, "
-                              f"properties {data['properties']}, payload: {payload}.")
-            return None
+                              f"properties {properties}, payload: {payload}.")
         return mqtt_message_info
+
+    @staticmethod
+    def _metadata_requested(data):
+        ''' Whether the request asked for the metadata messages. '''
+        return to_bool(data.get('options', {}).get(METADATA_REQUEST_PROPERTY, False))
 
     def _pace_batch(self, data, record_count):
         ''' Drain and pace at each batch boundary. '''
@@ -705,6 +976,11 @@ class MQTTRequesterConfig:
     startup_wait_before_retry: float = None
     archive_max_tries: float = None
     archive_wait_before_retry: float = None
+    limit: int = None
+    end_timestamp: int = None
+    chunk: int = None
+    metadata_timestamps: bool = None
+    catchup_retry_after: float = None
     subscribe_qos: int = None
     publish_qos: int = None
     archive_topic: str = None
@@ -713,6 +989,9 @@ class MQTTRequesterConfig:
     host: str = None
     port: int = None
     keepalive: int = None
+    username: str = None
+    password: str = None
+    tls: dict = None
     log_mqtt: bool = None
     wait_for_thread_shutdown: int = None
 
@@ -739,6 +1018,11 @@ def parse_requester_config(config_dict, logger):
         startup_wait_before_retry=float(stn_dict.get('startup_wait_before_retry', 10)),
         archive_max_tries=float(stn_dict.get('archive_max_tries', 2)),
         archive_wait_before_retry=float(stn_dict.get('archive_wait_before_retry', 10)),
+        limit=to_int(stn_dict.get('limit', 0) or 0) or 0,
+        end_timestamp=to_int(stn_dict.get('end_timestamp')) if stn_dict.get('end_timestamp') else None,
+        chunk=to_int(stn_dict.get('chunk', 0) or 0) or 0,
+        metadata_timestamps=to_bool(stn_dict.get('metadata_timestamps') or False),
+        catchup_retry_after=to_float(stn_dict.get('catchup_retry_after') or 60),
         subscribe_qos=to_int(stn_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(stn_dict.get('publish_qos', 1)),
         archive_topic=stn_dict.get('archive_topic', ARCHIVE_TOPIC),
@@ -747,6 +1031,9 @@ def parse_requester_config(config_dict, logger):
         host=stn_dict.get('host', 'localhost'),
         port=to_int(stn_dict.get('port', 1883)),
         keepalive=to_int(stn_dict.get('keepalive', 60)),
+        username=stn_dict.get('username') or None,
+        password=stn_dict.get('password') or None,
+        tls=stn_dict.get(TLS_SECTION),
         log_mqtt=to_bool(stn_dict.get('log_mqtt', False)),
         wait_for_thread_shutdown=wait_for_thread_shutdown,
     )
@@ -755,12 +1042,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
     # (methods not used) pylint: disable=abstract-method
     # (driver state) pylint: disable=too-many-instance-attributes
     ''' The "client" class that data ts replicated to. '''
-    def __init__(self, config_dict, _engine):
+    def __init__(self, config_dict, _engine, *, request_missing=True, request_total=False,
+                 subscribe_archive=True):
         self.logger = mqttcommon.Logger(self.__class__.__name__,
                                         log_queue=queue.Queue(), log_name=__name__)
         self.logger.log_environment(config_dict, VERSION)
 
         self.config = parse_requester_config(config_dict, self.logger)
+        self.request_total = request_total
+        self.subscribe_archive = subscribe_archive
         self.client_id = self.config.client_id
         self.logger.debug(None, f"Main MQTT client: {self.client_id}.")
 
@@ -772,6 +1062,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self._build_data_bindings(config_dict)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
+        self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
             self.mqtt_client.on_log = self._on_log
@@ -783,9 +1075,44 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.subscribed = threading.Event()
 
         self.data_queue = queue.PriorityQueue()
-        # SQLite connections are bound to the thread that opened them, and paho's network thread
-        # is not it. Callbacks queue the secondary records; the driver thread writes them.
-        self.secondary_queue = queue.Queue()
+        # paho's network thread only queues the responses; the driver thread parses them.
+        # Anything else keeps that thread from reading the socket during a large 'catchup',
+        # and the backlog then lands in the broker's queue, where records are dropped.
+        self.message_queue = queue.Queue()
+
+        # The 'catchups' still running, one entry per catchup rather than per response: a
+        # windowed catchup stays pending across its windows. request_records() records one
+        # before publishing, so a final metadata always has one to clear.
+        self.pending_catchup = {}
+        # The start of the next window for a binding whose last response reported more records.
+        self.catchup_continuation = {}
+        # The start of the request currently outstanding, so a window has to make progress.
+        self.catchup_start = {}
+        # When the outstanding request for a binding was last answered (monotonic), so a window
+        # whose response never arrives is asked for again instead of leaving the binding pending.
+        self.catchup_awaiting = {}
+        # The end of the request, when it was addressed to a range rather than 'everything'.
+        self.catchup_end = {}
+        # The version of the responder that answered, per binding.
+        self.responder_versions = {}
+        # The bindings that answered with metadata, so a timeout can say what went wrong.
+        self.metadata_seen = set()
+        # The record count the responder reported for a binding's catchup range, when asked.
+        self.catchup_totals = {}
+        # Bindings whose catchup ended without a complete response.
+        self.catchup_failures = set()
+        # Records received since the last metadata of a binding, and for its catchup as a whole.
+        self.window_records = {}
+        self.catchup_records = {}
+        # The record count the responder reported for the main binding, or None until it does.
+        self.catchup_main_record_count = None
+        # Live archive records held while their binding catches up. They are written only once
+        # the catchup ends, so MAX(dateTime) stays at the backfill position and an interrupted
+        # catchup can resume there.
+        self.held_records = {}
+        # The newest dateTime accepted for each binding, so released holds know what the
+        # catchup already covered.
+        self.latest_record = {}
 
         # paho's network loop owns the first connection and every reconnect.
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
@@ -795,14 +1122,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         if not self.subscribed.wait(CONNECT_TIMEOUT):
             self.logger.error(None, f"Subscriptions were not set within {CONNECT_TIMEOUT} seconds.")
 
-        # Request any possible missing records
-        # Do it now, so hopefully queue is primed when genStartupRecords is called
-        self._request_missing_records()
+        if request_missing:
+            # Request any possible missing records
+            # Do it now, so hopefully queue is primed when genStartupRecords is called
+            self._request_missing_records()
 
     def _build_data_bindings(self, config_dict):
         ''' Build the data bindings and validate the 'main' binding. '''
         stn_dict = config_dict['MQTTReplicate']['Requester']
-        for instance_name in stn_dict.sections:
+        for instance_name in _instance_names(stn_dict):
             for primary_name, binding in stn_dict[instance_name].items():
                 self._add_data_binding(config_dict, instance_name, primary_name, binding)
 
@@ -865,17 +1193,39 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                              f"mid {int(mid)}, result code {int(result)}.")
             self.response_topic_mid = mid
 
-            (result, mid) = self.mqtt_client.subscribe(self.config.archive_topic, self.config.subscribe_qos)
-            self.logger.info(None, f"Subscribing to {self.config.archive_topic}, "
-                             f"mid {int(mid)}, result code {int(result)}.")
+            if self.subscribe_archive:
+                (result, mid) = self.mqtt_client.subscribe(self.config.archive_topic, self.config.subscribe_qos)
+                self.logger.info(None, f"Subscribing to {self.config.archive_topic}, "
+                                 f"mid {int(mid)}, result code {int(result)}.")
         except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
             # paho's network thread must not die on a callback exception.
             self.logger.error(None, f"Subscribing failed with {type(exception)} and reason {exception}.")
 
-    def _on_log(self, _client, _userdata, level, msg):
+    def _on_log(self, _userdata, level, msg):
         self.mqtt_logger.get(level, self.logger.info)(None, f"({self.config.client_id}) MQTT log: {msg}")
 
     def _on_message(self, _userdata, msg):
+        ''' Queue the response and return to paho's network thread.
+
+        Parsing here would keep that thread from reading the socket, which is how a large
+        'catchup' overflows the broker's queue. The driver thread does the work instead. '''
+        try:
+            self.message_queue.put(msg)
+        except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+            # paho's network thread must not die on a callback exception.
+            self.logger.error(None, f"Queueing a response failed with {type(exception)} and reason {exception}.")
+
+    def _process_messages(self):
+        ''' Parse and route every queued response; only the driver thread may call this. '''
+        while True:
+            try:
+                msg = self.message_queue.get_nowait()
+            except queue.Empty:
+                return
+            self._process_message(msg)
+
+    def _process_message(self, msg):
+        ''' Parse one queued response and route it to its records' destination. '''
         try:
             record = json.loads(msg.payload.decode('utf-8'))
 
@@ -883,12 +1233,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 self.logger.error(None, f'Response with topic {msg.topic}, payload: {msg.payload} skipped; has no "UserProperty".')
                 return
 
-            user_property = msg.properties.UserProperty
-            data_binding = None
-            for keyword_value in user_property:
-                if keyword_value[0] == 'data_binding':
-                    data_binding = keyword_value[1]
-                    break
+            user_property = dict(msg.properties.UserProperty)
+            data_binding = user_property.get('data_binding')
+            message_type = user_property.get(MESSAGE_TYPE_PROPERTY)
 
             if not data_binding:
                 self.logger.error(None, f'Response with topic skipped: {msg.topic} payload: {msg.payload}, UserProperty: {user_property} '
@@ -900,29 +1247,195 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                                   f"has unknown 'data_binding' {data_binding}.")
                 return
 
-            if self.data_bindings[data_binding]['type'] == 'main':
-                # For all records from the 'main' db, create an archive_record
-                self.data_queue.put((record['dateTime'], record))
-            else:
-                self.secondary_queue.put((data_binding, record))
+            if message_type == MESSAGE_TYPE_METADATA:
+                self._handle_metadata(data_binding, record)
+                return
+
+            if message_type is not None:
+                # A future message type must not be written as an archive record.
+                self.logger.error(None, f'Response with topic {msg.topic}, payload: {msg.payload} '
+                                  f"skipped; has unsupported message_type '{message_type}'.")
+                return
+
+            if msg.topic == self.config.response_topic:
+                self._note_catchup_record(data_binding)
+
+            if msg.topic == self.config.archive_topic and data_binding in self.pending_catchup:
+                self._hold_record(data_binding, record)
+                return
+
+            self._store_record(data_binding, record)
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
 
-    def _write_secondary_records(self):
-        ''' Write the queued secondary records; only the driver thread may call this. '''
-        while True:
-            try:
-                data_binding_name, record = self.secondary_queue.get_nowait()
-            except queue.Empty:
-                return
+    def _hold_record(self, data_binding, record):
+        ''' Keep a live archive record until the binding's catchup ends. '''
+        self.held_records.setdefault(data_binding, []).append(record)
 
-            try:
-                self.data_bindings[data_binding_name]['dbmanager'].addRecord(record)
-            except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
-                # One bad record must not block the queue or stop the driver loop.
-                self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
-                self.logger.error(None, f"{traceback.format_exc()}")
+    def _note_catchup_record(self, data_binding):
+        ''' Count a response record against its window, and note that the window is still arriving. '''
+        self.window_records[data_binding] = self.window_records.get(data_binding, 0) + 1
+        self.catchup_records[data_binding] = self.catchup_records.get(data_binding, 0) + 1
+        if data_binding in self.catchup_awaiting:
+            self.catchup_awaiting[data_binding] = time.monotonic()
+
+    def _release_held_records(self, data_binding):
+        ''' Store the held live records the catchup did not cover; drop the duplicates.
+
+        A record at or below the newest accepted one is one the backfill already wrote; anything
+        newer was produced after the responder's last record (or beyond the catchup's end). '''
+        held = self.held_records.pop(data_binding, None)
+        if not held:
+            return
+        latest = self.latest_record.get(data_binding)
+        released = 0
+        for record in sorted(held, key=lambda held_record: held_record['dateTime']):
+            if latest is not None and record['dateTime'] <= latest:
+                continue
+            self._store_record(data_binding, record)
+            released += 1
+        if released:
+            self.logger.info(None, f'Released {released} live records for {data_binding} '
+                             'that the catchup did not cover.')
+
+    def _store_record(self, data_binding, record):
+        ''' Send one replicated record to its destination, noting it as the newest accepted. '''
+        self.latest_record[data_binding] = record['dateTime']
+        if self.data_bindings[data_binding]['type'] == 'main':
+            # For all records from the 'main' db, create an archive_record
+            self.data_queue.put((record['dateTime'], record))
+        else:
+            self._write_record(data_binding, record)
+
+    def _write_record(self, data_binding, record):
+        ''' Write one replicated secondary record; one bad record must not stop the loop. '''
+        try:
+            self.data_bindings[data_binding]['dbmanager'].addRecord(record)
+        except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
+            self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
+            self.logger.error(None, f"{traceback.format_exc()}")
+
+    def _handle_metadata(self, data_binding, metadata):
+        ''' Log the metadata that ends a 'catchup' response. '''
+        self.metadata_seen.add(data_binding)
+        if data_binding in self.catchup_awaiting:
+            self.catchup_awaiting[data_binding] = time.monotonic()
+        record_count = to_int(metadata.get('record_count')) or 0
+        received = self.window_records.pop(data_binding, 0)
+        if data_binding in self.pending_catchup and received != record_count:
+            self.logger.error(None, f"{data_binding}: the responder reported {record_count} records "
+                              f"for a response window, but {received} arrived.")
+        self.logger.info(None, f"Response metadata for {data_binding}: "
+                         f"{record_count} records, "
+                         f"{self._format_timestamp(metadata.get('first_timestamp'))} to "
+                         f"{self._format_timestamp(metadata.get('last_timestamp'))}, "
+                         f"{self._metadata_state(metadata)}.")
+        self._note_metadata_total(data_binding, metadata)
+        version = metadata.get('responder_version')
+        if version and self.responder_versions.get(data_binding) != version:
+            self.responder_versions[data_binding] = version
+            self.logger.info(None, f"Responder for {data_binding} is version {version}.")
+        if self.data_bindings[data_binding]['type'] == 'main':
+            self.catchup_main_record_count = (self.catchup_main_record_count or 0) + record_count
+        if to_bool(metadata.get('final', False)):
+            self._finish_or_continue(data_binding, metadata)
+        if to_bool(metadata.get('incomplete', False)):
+            self.catchup_failures.add(data_binding)
+            self.logger.error(None, f"The responder could not publish the whole response for {data_binding}: "
+                              f"{metadata.get('error')}.")
+
+    def _note_metadata_total(self, data_binding, metadata):
+        ''' Keep the range's record count when the responder reported one. '''
+        total_count = to_int(metadata.get('total_count'))
+        if total_count is not None:
+            self.catchup_totals[data_binding] = total_count
+
+    @staticmethod
+    def _metadata_state(metadata):
+        ''' What a metadata message means, in words that do not borrow protocol field names. '''
+        if not to_bool(metadata.get('final', False)):
+            return 'progress checkpoint'
+        if to_bool(metadata.get('has_more', False)):
+            return 'more to come'
+        return 'catchup complete'
+
+    def _finish_or_continue(self, data_binding, metadata):
+        ''' End the catchup, or remember where the next window starts.
+
+        A windowed catchup keeps its pending entry: it is not finished until a response reports
+        that nothing is left, otherwise the completion sentinel would release the startup wait
+        after the first window. '''
+        if not to_bool(metadata.get('has_more', False)):
+            self._clear_pending_catchup(data_binding)
+            return
+
+        next_start = self._next_window_start(data_binding, metadata.get('last_timestamp'))
+        if next_start is None:
+            self._clear_pending_catchup(data_binding)
+            return
+        self.catchup_continuation[data_binding] = next_start
+
+    def _next_window_start(self, data_binding, last_timestamp):
+        ''' The start of the window after this one, or None when it cannot be worked out.
+
+        The responder sent records, so it must have said which one was last; without that a
+        continuation would restart from a guess. '''
+        try:
+            last = to_int(last_timestamp)
+        except (TypeError, ValueError):
+            last = None
+        if last is None:
+            self.logger.error(None, f"The responder reported more records for {data_binding} "
+                              f"but the last timestamp is unusable: {last_timestamp}.")
+            return None
+
+        next_start = last + 1
+        current_start = self.catchup_start.get(data_binding)
+        if current_start is not None and next_start <= current_start:
+            self.logger.error(None, f"The responder reported more records for {data_binding} "
+                              f"but did not move past {self._format_timestamp(current_start)}; "
+                              'ending the catchup rather than asking again.')
+            return None
+        return next_start
+
+    def _clear_pending_catchup(self, data_binding):
+        ''' Clear one outstanding 'catchup' when its last response has no more records. '''
+        self.catchup_continuation.pop(data_binding, None)
+        self.catchup_start.pop(data_binding, None)
+        self.catchup_end.pop(data_binding, None)
+        self.catchup_awaiting.pop(data_binding, None)
+        if data_binding not in self.pending_catchup:
+            return
+        remaining = self.pending_catchup[data_binding] - 1
+        if remaining > 0:
+            self.pending_catchup[data_binding] = remaining
+            return
+
+        del self.pending_catchup[data_binding]
+        self.window_records.pop(data_binding, None)
+        self.catchup_records.pop(data_binding, None)
+        self._release_held_records(data_binding)
+        if not self.pending_catchup:
+            # Wake the driver thread rather than let it wait out the retry timeout.
+            self.data_queue.put(CATCHUP_COMPLETE)
+
+    def _reported_catchup_count(self):
+        ''' The responder's record count for the main binding, when it reported one. '''
+        if self.catchup_main_record_count is None:
+            return ''
+        return f"; the responder reported {self.catchup_main_record_count}"
+
+    @staticmethod
+    def _format_timestamp(timestamp):
+        ''' Render a metadata timestamp, or 'none' when there is not one. '''
+        if timestamp is None:
+            return 'none'
+        try:
+            return weeutil.weeutil.timestamp_to_string(timestamp)
+        except (TypeError, ValueError, OverflowError):
+            # A malformed metadata message must still be logged and then rejected.
+            return str(timestamp)
 
     def _on_subscribe(self, _userdata, mid):
         if mid == self.response_topic_mid:
@@ -942,41 +1455,189 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         record_count = 0
         record = {'dateTime': 0}
         for record in self.gen_replica_record(self.config.startup_max_tries,
-                                              self.config.startup_wait_before_retry):
+                                              self.config.startup_wait_before_retry,
+                                              stop_on_catchup_complete=True):
             record_count += 1
             # ToDo: Make configurable
             if record_count % 1000 == 0:
-                self.logger.info(None, f"Received {record_count} 'catchup' records, {weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
+                self.logger.info(None, f"Received {record_count} 'catchup' records so far, "
+                                 f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
             yield record
 
         # ToDo: decided what to do when record_count is 0
-        self.logger.info(None, f"Received {record_count} 'catchup' records, {weeutil.weeutil.timestamp_to_string(record['dateTime'])}")
+        self.logger.info(None, f"Startup catchup finished: received {record_count} 'catchup' records, "
+                         f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}"
+                         f"{self._reported_catchup_count()}")
 
     def genArchiveRecords(self, _lastgood_ts):
         yield from self.gen_replica_record(self.config.archive_max_tries,
                                            self.config.archive_wait_before_retry)
 
-    def gen_replica_record(self, max_tries, wait_before_retry):
-        ''' Generator to return the records that are in the queue. '''
+    def gen_replica_record(self, max_tries, wait_before_retry, *, stop_on_catchup_complete=False):
+        ''' Generator to return the records that are in the queue.
+
+        A 'catchup' in progress ends when the responder reports its final metadata, instead of
+        waiting out the retries. Only the startup wait sets stop_on_catchup_complete; the live
+        archive records have no metadata to end them. '''
+        while True:
+            entry = self._wait_for_replica_entry(max_tries, wait_before_retry,
+                                                 stop_on_catchup_complete)
+            if entry is None:
+                return
+            yield entry[1]
+
+    def _wait_budget(self, max_tries, wait_before_retry, stop_on_catchup_complete):
+        ''' How long to wait for records before ending a replica wait.
+
+        A pending catchup with retries enabled waits at least one retry period, so a stalled
+        window is asked for again instead of timing out before the retry can be sent.
+        '''
+        wait_budget = max_tries * wait_before_retry
+        retry_after = self.config.catchup_retry_after or 0
+        if stop_on_catchup_complete and self.pending_catchup and retry_after > 0:
+            return max(wait_budget, retry_after + wait_before_retry)
+        return wait_budget
+
+    def _wait_for_replica_entry(self, max_tries, wait_before_retry, stop_on_catchup_complete):
+        ''' Wait for the next archive record; None when this wait is over.
+
+        The retry budget restarts with every record, so a slow response is not cut short by
+        waits that happened before it produced anything. '''
+        deadline = time.monotonic() + self._wait_budget(max_tries, wait_before_retry,
+                                                        stop_on_catchup_complete)
         tries = 0
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            tries += 1
+            entry = self._next_replica_entry(min(wait_before_retry, remaining))
+            if self._is_replica_record(entry):
+                return entry
+            if entry is CATCHUP_COMPLETE and stop_on_catchup_complete:
+                self.logger.debug(None, 'The catchup response is complete.')
+                return None
+            self.logger.debug(None, f"No replica record available after a wait of {wait_before_retry} seconds, "
+                              f"try {tries}.")
+        self._log_catchup_timeout(stop_on_catchup_complete)
+        return None
+
+    @staticmethod
+    def _is_replica_record(entry):
+        ''' Whether the entry is an archive record, not a sentinel or a timed out wait. '''
+        return entry is not None and entry is not CATCHUP_COMPLETE
+
+    def _next_replica_entry(self, wait_before_retry):
+        ''' Return the next main record, or None when no response arrives in time.
+
+        Secondary records and metadata are processed here too, so a stream of them is not
+        mistaken for an idle responder. '''
+        while True:
+            # Route everything that has arrived before deciding what to do next, so a window
+            # is never continued past records that are still waiting to be queued.
+            self._process_messages()
             try:
-                record = self.data_queue.get(True, wait_before_retry)[1]
-                tries = 0
-                # Write what arrived before this main record, so the NEW_ARCHIVE_RECORD
-                # handlers see the other databases up to date.
-                self._write_secondary_records()
-                yield record
+                return self.data_queue.get_nowait()
             except queue.Empty:
-                tries += 1
-                self.logger.debug(None, f"No replica record available after a wait of {wait_before_retry} seconds, "
-                                  f"try {tries} of {max_tries}.")
-                if tries >= max_tries:
-                    break
+                pass
+
+            # Only ask for the next window once the queued records have been consumed; that
+            # is what makes the responder's window follow this replica's progress.
+            self._continue_catchup()
+            # A window that was asked for and never answered is asked for again, so one lost
+            # request or response cannot leave a binding pending for ever.
+            self._retry_stalled_catchups()
+
+            try:
+                msg = self.message_queue.get(True, wait_before_retry)
+            except queue.Empty:
+                return None
+            # Process the message that woke the wait; the loop top then drains the rest.
+            self._process_message(msg)
+
+    def _continue_catchup(self):
+        ''' Request the next window of every catchup the responder has more records for. '''
+        for data_binding, start in list(self.catchup_continuation.items()):
+            del self.catchup_continuation[data_binding]
+            data_binding_details = self.data_bindings.get(data_binding)
+            if not data_binding_details:
+                continue
+            self.logger.info(None, f"Requesting the next 'catchup' window for {data_binding} "
+                             f"from {self._format_timestamp(start)}.")
+            self.request_records(data_binding,
+                                 self.config.publish_qos,
+                                 data_binding_details['request_topic'],
+                                 start,
+                                 continuing=True,
+                                 end_timestamp=self.catchup_end.get(data_binding))
+
+    def _retry_stalled_catchups(self):
+        ''' Ask again for a window whose response never arrived, or stopped part way. '''
+        retry_after = self.config.catchup_retry_after or 0
+        if retry_after <= 0:
+            return
+        now = time.monotonic()
+        for data_binding, last_activity in list(self.catchup_awaiting.items()):
+            # A continuation is queued for the next window and is published as soon as the
+            # records already received have been consumed; asking now would duplicate it.
+            if data_binding in self.catchup_continuation:
+                continue
+            if now - last_activity < retry_after:
+                continue
+            self._request_window_again(data_binding, retry_after)
+
+    def _request_window_again(self, data_binding, retry_after):
+        ''' Publish a new request for a window that stopped arriving, from where it stopped. '''
+        data_binding_details = self.data_bindings.get(data_binding)
+        window_start = self.catchup_start.get(data_binding)
+        if data_binding_details is None or window_start is None:
+            del self.catchup_awaiting[data_binding]
+            return
+        # A window that stored some of its records resumes after the last one, so asking
+        # again never writes a record twice.
+        latest = self.latest_record.get(data_binding)
+        start = latest + 1 if latest is not None and latest >= window_start else window_start
+        self.logger.info(None, f"No response for {data_binding} within {retry_after:g} seconds; "
+                         f"requesting its 'catchup' window from {self._format_timestamp(start)} again.")
+        self.request_records(data_binding,
+                             self.config.publish_qos,
+                             data_binding_details['request_topic'],
+                             start,
+                             continuing=True,
+                             end_timestamp=self.catchup_end.get(data_binding),
+                             retry=True)
+
+    def _log_catchup_timeout(self, stop_on_catchup_complete):
+        ''' Note a 'catchup' that ended on the retry timeout rather than its metadata. '''
+        if not stop_on_catchup_complete:
+            return
+        # A responder that sent metadata spoke the protocol, so the timeout is a lost or
+        # incomplete response rather than an old build.
+        reason = ('some responses did not complete' if self.metadata_seen
+                  else 'the responder may be an older release')
+        details = ', '.join(f'{name} after {self.catchup_records.get(name, 0)} records'
+                            for name in sorted(self.pending_catchup))
+        self.logger.info(None, f'The catchup response ended without the final metadata from '
+                         f'{details}; {reason}.')
+        self.catchup_failures.update(self.pending_catchup)
+        self._abandon_catchup()
+
+    def _abandon_catchup(self):
+        ''' Forget every unfinished catchup once the retry wait has given up.
+
+        Held live records are released so a stalled or old responder does not keep them in
+        memory for ever. The sentinel is not queued: the wait that would read it has ended. '''
+        for data_binding in list(self.pending_catchup):
+            self._release_held_records(data_binding)
+        self.pending_catchup.clear()
+        self.catchup_continuation.clear()
+        self.catchup_start.clear()
+        self.catchup_end.clear()
+        self.catchup_awaiting.clear()
 
     def genLoopPackets(self):
         while True:
-            self._write_secondary_records()
+            self._process_messages()
 
             sleep_time = self.the_time + self.config.loop_interval - time.time()
             if sleep_time > 0:
@@ -990,10 +1651,15 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         """Run when an engine shutdown is requested."""
         self.logger.info(None, "Shutting down.")
         self.logger.info(None, "Shutting down the loop.")
+        if not self.mqtt_client.wait_for_pending_writes(SHUTDOWN_WRITE_TIMEOUT):
+            self.logger.error(None, "Not every queued message was written before disconnecting.")
         self.mqtt_client.disconnect()
         self.mqtt_client.loop_stop()
-        # No callback can enqueue now; write what arrived while shutting down.
-        self._write_secondary_records()
+        # No callback can enqueue now; process what arrived while shutting down.
+        self._process_messages()
+        # An unfinished catchup drops its held live records. Writing them would move the newest
+        # stored record past the backfill, hiding the gap from the next startup.
+        self.held_records.clear()
         for _, data_binding in self.data_bindings.items():
             if data_binding['dbmanager']:
                 data_binding['dbmanager'].close()
@@ -1002,21 +1668,66 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # Logged directly: queued entries are never written once the logger thread has stopped.
         log_direct(self.__class__.__name__, 'INFO', "MQTTRequester is shut down.")
 
-    def request_records(self, data_binding_name, qos, topic, last_ts):
-        ''' Request the missing data. '''
+    def _catchup_options(self, end_timestamp=None):
+        ''' The per-request 'catchup' options, as MQTT UserProperty name/value pairs.
+
+        'end_timestamp' addresses the request to a range; without it the configured value, if
+        any, applies. '''
+        end_timestamp = self.config.end_timestamp if end_timestamp is None else end_timestamp
+        options = []
+        if end_timestamp:
+            options.append(('end_timestamp', str(end_timestamp)))
+        if self.config.limit:
+            options.append(('limit', str(self.config.limit)))
+        if self.config.chunk:
+            options.append(('chunk', str(self.config.chunk)))
+        if self.config.metadata_timestamps:
+            options.append(('timestamps', 'true'))
+        return options
+
+    def request_records(self, data_binding_name, qos, topic, last_ts,  # pylint: disable=too-many-arguments
+                        *, continuing=False, end_timestamp=None, retry=False):
+        ''' Request the missing data, or the next window of a continued 'catchup'. '''
         properties = paho.mqtt.client.Properties(paho.mqtt.client.PacketTypes.PUBLISH)
         properties.ResponseTopic = self.response_topic
         properties.UserProperty = [
-            ('data_binding', data_binding_name)
+            ('data_binding', data_binding_name),
+            (METADATA_REQUEST_PROPERTY, 'true'),
         ]
+        # The first request of a catchup counts the range; each continuation starts at the
+        # last record and would count the remainder again. A retry before the first total
+        # arrives still needs to ask for it.
+        if self.request_total and (not continuing or
+                                   data_binding_name not in self.catchup_totals):
+            properties.UserProperty.append((TOTAL_REQUEST_PROPERTY, 'true'))
+        properties.UserProperty.extend(self._catchup_options(end_timestamp))
 
         self.logger.info(None, f"Request 'catchup' on topic {topic}, properties {properties}, payload/timestamp: {last_ts}.")
 
-        self.mqtt_client.publish(topic,
-                                 last_ts,
-                                 qos,
-                                 False,
-                                 properties=properties)
+        # Record the request before publishing it, so its metadata cannot arrive first.
+        # A continuation is the same 'catchup', so it must not add a second pending entry.
+        if not continuing:
+            self.pending_catchup[data_binding_name] = self.pending_catchup.get(data_binding_name, 0) + 1
+            self.window_records[data_binding_name] = 0
+            self.catchup_records[data_binding_name] = 0
+        # A retry is the same window: its start must keep measuring the window's progress, not
+        # the retry's, or a late response to the first request would look like no progress.
+        if not retry:
+            self.catchup_start[data_binding_name] = last_ts
+        self.catchup_end[data_binding_name] = \
+            self.config.end_timestamp if end_timestamp is None else end_timestamp
+        self.catchup_awaiting[data_binding_name] = time.monotonic()
+
+        mqtt_message_info = self.mqtt_client.publish(topic,
+                                                     last_ts,
+                                                     qos,
+                                                     False,
+                                                     properties=properties)
+        if mqtt_message_info.rc > 0:
+            # Waiting out the retry budget would look like a silent responder.
+            self.logger.error(None, f"Error {int(mqtt_message_info.rc)}, "
+                              f"{paho.mqtt.client.error_string(mqtt_message_info.rc)} "
+                              f"requesting a 'catchup' on topic {topic}.")
 
 CONFIG_SPEC_TEXT = """ \
 [MQTTReplicate]
@@ -1048,6 +1759,36 @@ CONFIG_SPEC_TEXT = """ \
         # When generating archive records, the amount of time to wait for the necessary data.
         # Default is 10.
         archive_wait_before_retry = 10
+
+        # When a 'catchup' window does not arrive within this many seconds, ask for it again,
+        # from the last record received.
+        # A value of 0 disables the retry.
+        # Default is 60.
+        catchup_retry_after = 60
+
+        # The maximum number of records to request in one catchup response.
+        # The responder may send fewer, if its max_limit is lower.
+        # The next response is requested from the last record received, once the
+        # previous one has been consumed.
+        # A value of 0 requests every missing record in a single response.
+        # Default is 0.
+        limit = 0
+
+        # The timestamp (epoch seconds) of the last record to request.
+        # Bounds the range, not the response: 'limit' still applies to each response.
+        # Mainly useful when running the requester standalone.
+        # Default is unset.
+        end_timestamp =
+
+        # Ask the responder for a progress message every N records.
+        # Values below the responder's batch_size are raised to it.
+        # A value of 0 asks for only the final message.
+        # Default is 0.
+        chunk = 0
+
+        # Ask the responder for the timestamp of every record in its progress messages.
+        # Default is false.
+        metadata_timestamps = false
 
         # The MQTT QOS when subscribing to a topic.
         # Default is 1.
@@ -1081,6 +1822,16 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        password =
+
         # Controls the MQTT logging.
         # Default is false.
         log_mqtt = false
@@ -1088,6 +1839,37 @@ CONFIG_SPEC_TEXT = """ \
         # The time in seconds to wait for a thread to shut down.
         # Default is 20.
         wait_for_thread_shutdown = 20
+
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Whether TLS is enabled.
+            # The default is true when this section is present; the install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # Default is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # Default is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection; None uses the defaults.
+            # Default is None.
+            ciphers = None
+
+            # The private key.
+            # Default is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # Default is tlsv12.
+            tls_version = tlsv12
 
         # Each replicating instance names a remote responder and the bindings to replicate.
         [[[REPLACE_ME]]]
@@ -1114,6 +1896,11 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         delta = 60
 
+        # The maximum number of records sent in one response, whatever the requester asks for.
+        # A value of 0 means no limit.
+        # Default is 0.
+        max_limit = 0
+
         # The number of catchup records in a batch.
         # Default is 200.
         batch_size = 200
@@ -1121,6 +1908,11 @@ CONFIG_SPEC_TEXT = """ \
         # Seconds to sleep between catchup batches.
         # Default is 0.1.
         batch_sleep = 0.1
+
+        # The number of records handed to paho before waiting for acknowledgements.
+        # A value of 0 means no limit.
+        # Default is 50.
+        inflight_limit = 50
 
         # Seconds to wait for in-flight publishes at shutdown.
         # Default is 2.
@@ -1154,6 +1946,16 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # Default is unset.
+        password =
+
         # Controls the MQTT logging.
         # Default is false.
         log_mqtt = false
@@ -1166,6 +1968,37 @@ CONFIG_SPEC_TEXT = """ \
         # The time in seconds to wait for a thread to shut down.
         # Default is 20.
         wait_for_thread_shutdown = 20
+
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Whether TLS is enabled.
+            # The default is true when this section is present; the install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # Default is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # Default is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection; None uses the defaults.
+            # Default is None.
+            ciphers = None
+
+            # The private key.
+            # Default is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # Default is tlsv12.
+            tls_version = tlsv12
 
         # Each responder instance serves one set of bindings.
         [[[REPLACE_ME]]]
@@ -1215,33 +2048,47 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
 
         requester = config.get('Requester')
         responder = config.get('Responder')
+        requester_present = isinstance(requester, configobj.Section)
+        responder_present = isinstance(responder, configobj.Section)
+        responder_enabled = responder_present and to_bool(responder.get('enable', True))
 
-        if isinstance(requester, configobj.Section):
+        if requester_present:
             self._validate_instances('Requester', requester)
+            self._validate_credentials('Requester', requester)
         else:
             self._error_msgs.append("The [[Requester]] section is required.")
 
-        responder_enabled = isinstance(responder, configobj.Section) and to_bool(responder.get('enable', True))
-        if not isinstance(responder, configobj.Section):
+        if responder_present:
+            self._validate_credentials('Responder', responder)
+        else:
             self._error_msgs.append("The [[Responder]] section is required.")
-        elif responder_enabled:
+
+        if responder_enabled:
             self._validate_instances('Responder', responder, exact_instances=1)
 
-        if responder_enabled and isinstance(requester, configobj.Section) and self._data_bindings is not None:
+        if responder_enabled and requester_present and self._data_bindings is not None:
             self._validate_cross_side(requester, responder, config_dict)
+
+    def _validate_credentials(self, side, section):
+        """ Report a lone username or password; the client applies them as a pair. """
+        username = section.get('username') or None
+        password = section.get('password') or None
+        if (username is None) != (password is None):
+            self._error_msgs.append(f"The [[{side}]] section must set both 'username' and 'password', or neither.")
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """
-        if exact_instances is not None and len(section.sections) != exact_instances:
-            self._error_msgs.append(f"The [[{side}]] section must have exactly one instance; found {len(section.sections)}.")
-        elif exact_instances is None and not section.sections:
+        instance_names = _instance_names(section)
+        if exact_instances is not None and len(instance_names) != exact_instances:
+            self._error_msgs.append(f"The [[{side}]] section must have exactly one instance; found {len(instance_names)}.")
+        elif exact_instances is None and not instance_names:
             self._error_msgs.append(f"The [[{side}]] section must have at least one instance.")
 
         mains = 0
-        for instance_name in section.sections:
+        for instance_name in instance_names:
             mains += self._validate_bindings(side, instance_name, section[instance_name])
         # Do not pile a missing 'main' on top of a side that has no bindings yet.
-        if any(section[instance_name].sections for instance_name in section.sections):
+        if any(section[instance_name].sections for instance_name in instance_names):
             self._check_main_count(side, mains)
 
     def _validate_bindings(self, side, instance_name, instance):
@@ -1285,8 +2132,9 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
         if not self._requester_is_active(config_dict):
             return
 
-        for instance_name in requester.sections:
-            if instance_name not in responder.sections:
+        responder_names = _instance_names(responder)
+        for instance_name in _instance_names(requester):
+            if instance_name not in responder_names:
                 continue
             missing = [name for name in requester[instance_name].sections
                        if name not in responder[instance_name].sections]

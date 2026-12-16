@@ -56,6 +56,33 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
         self.assertEqual(error_msgs, [])
         self.assertEqual(warn_msgs, [])
 
+    def test_the_catchup_options_are_known(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {
+                'limit': '100',
+                'end_timestamp': '1700000000',
+                'chunk': '25',
+                'metadata_timestamps': 'true',
+                'weather': {
+                    'wx_binding': {
+                        'type': 'main',
+                        'secondary_data_binding': 'wx_binding',
+                    },
+                },
+            },
+            'Responder': {
+                'enable': 'false',
+                'max_limit': '1000',
+                'inflight_limit': '20',
+                'weather': {
+                    'wx_binding': {'type': 'main'},
+                },
+            },
+        }))
+
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
     def test_unknown_top_level_option(self):
         error_msgs, _ = self._validate(configobj.ConfigObj({'bogus': '1'}))
 
@@ -126,12 +153,30 @@ class TestMQTTReplicateConfiguration(unittest.TestCase):
         self.assertEqual(error_msgs,
                          ['A value is required for MQTTReplicate-Requester-weather-wx_binding-secondary_data_binding.'])
 
-    def test_the_password_option_is_unknown(self):
-        error_msgs, _ = self._validate(configobj.ConfigObj({
-            'Responder': {'password': 'secret'},
+    def test_the_credentials_options_are_accepted(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {'username': 'user', 'password': 'secret'},
+            'Responder': {'username': 'user', 'password': 'secret'},
         }))
 
-        self.assertEqual(error_msgs, ['Unknown option, MQTTReplicate-Responder-password.'])
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
+    def test_the_tls_subsections_are_valid(self):
+        error_msgs, warn_msgs = self._validate(configobj.ConfigObj({
+            'Requester': {'tls': {'enable': 'false', 'tls_version': 'tlsv12'}},
+            'Responder': {'tls': {'enable': 'false'}},
+        }))
+
+        self.assertEqual(error_msgs, [])
+        self.assertEqual(warn_msgs, [])
+
+    def test_an_unknown_tls_option(self):
+        error_msgs, _ = self._validate(configobj.ConfigObj({
+            'Requester': {'tls': {'bogus': '1'}},
+        }))
+
+        self.assertEqual(error_msgs, ['Unknown option, MQTTReplicate-Requester-tls-bogus.'])
 
     def test_the_requester_enable_option_is_deprecated(self):
         error_msgs, warn_msgs = self._validate(configobj.ConfigObj({

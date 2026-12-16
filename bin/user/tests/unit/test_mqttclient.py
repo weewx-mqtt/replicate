@@ -64,6 +64,58 @@ class TestMQTTClient(unittest.TestCase):
             None, f"Disconnected with result code 7, {user.mqttreplicate.paho.mqtt.client.error_string(7)}")
         mock_logger.info.assert_not_called()
 
+    def test_the_log_callback_drops_the_client(self):
+        SUT, _, _ = self._make_client()
+        callback = mock.Mock()
+        SUT.on_log = callback
+
+        SUT._client_on_log(None, 'userdata', 'level', 'message')
+
+        callback.assert_called_once_with('userdata', 'level', 'message')
+
+    def test_credentials_are_applied_to_the_client(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
+            SUT.set_credentials('username', 'password')
+
+            mock_apply_credentials.assert_called_once_with(SUT.client, 'username', 'password')
+
+    def test_tls_is_configured_when_enabled(self):
+        SUT, _, _ = self._make_client()
+        tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls(tls)
+
+            mock_configure_tls.assert_called_once_with(SUT.client, tls, format_error=mock.ANY)
+            format_error = mock_configure_tls.call_args.kwargs['format_error']
+            self.assertEqual(format_error('tls_version', 'bogus'), "Invalid 'tls_version', bogus.")
+
+    def test_tls_defaults_to_enabled_when_the_section_is_present(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls({'ca_certs': '/path/ca_certs'})
+
+            mock_configure_tls.assert_called_once()
+
+    def test_tls_is_skipped_when_disabled(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls({'enable': 'false'})
+
+            mock_configure_tls.assert_not_called()
+
+    def test_tls_is_skipped_when_absent(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.configure_tls') as mock_configure_tls:
+            SUT.set_tls(None)
+
+            mock_configure_tls.assert_not_called()
+
     def test_the_network_loop_owns_the_connection(self):
         SUT, _, mock_create_client = self._make_client()
 
@@ -104,6 +156,36 @@ class TestMQTTClient(unittest.TestCase):
         mock_logger.info.assert_not_called()
         # A registered handler still receives the normalized result code.
         SUT.on_disconnect.assert_called_once_with('userdata', 7)
+
+    def test_pending_writes_are_quiet_immediately(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.return_value = False
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            self.assertTrue(SUT.wait_for_pending_writes(2))
+
+        mock_time.sleep.assert_not_called()
+
+    def test_pending_writes_wait_for_the_queue_to_empty(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.side_effect = [True, True, False]
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            mock_time.time.return_value = 100
+            self.assertTrue(SUT.wait_for_pending_writes(2))
+
+        self.assertEqual(mock_time.sleep.call_count, 2)
+
+    def test_pending_writes_give_up_at_the_deadline(self):
+        SUT, _, _ = self._make_client()
+        SUT.client.want_write.return_value = True
+
+        with mock.patch('user.mqttreplicate.time') as mock_time:
+            # The first check is already past the deadline.
+            mock_time.time.side_effect = [100, 200]
+            self.assertFalse(SUT.wait_for_pending_writes(2))
+
+        mock_time.sleep.assert_not_called()
 
 
 if __name__ == '__main__':

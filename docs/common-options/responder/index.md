@@ -29,6 +29,20 @@ The default value is 1883.
 Maximum period in seconds allowed between communications with the broker.
 The default is 60.
 
+### username
+
+The username for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset; leave both unset when the broker allows anonymous access.
+
+### password
+
+The password for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset.
+Quote the value if it contains a `#` or `;`.
+The password is removed from the debug configuration log.
+
 ### log_mqtt
 
 Controls the MQTT logging.
@@ -66,6 +80,14 @@ When retrieving secondary data to be published, replicated the largest differenc
 Some extensions do not force the time to an archive interval, so the WeeWX default value of 'None' does not always work.
 The default value is 60.
 
+### max_limit
+
+The maximum number of records the responder will send in one response, whatever the requester
+asks for. A requester that wants a longer 'catchup' is told that more records are available and
+continues from the newest record it stored.
+A value of 0 means no limit.
+The default value is 0.
+
 ### log_msg_count
 
 Controls how often the count of published 'catchup' records is logged.
@@ -81,10 +103,20 @@ acknowledgements before starting the next. The default value is 200 records.
 Seconds to sleep between catchup batches, to pace the broker and yield to other threads.
 The default value is 0.1 seconds.
 
+### inflight_limit
+
+The number of catchup records the responder hands to paho before waiting for acknowledgements.
+This keeps paho's own queue from growing without bound; the records are published in batches of
+`batch_size` regardless.
+A value of 0 means no limit.
+The default value is 50.
+
 ### wait_for_inflight
 
 At shutdown, the responder thread waits up to this many seconds for paho to confirm any
-remaining publishes before the network loop is stopped. The default value is 2 seconds.
+remaining publishes before the network loop is stopped.
+The same wait covers messages paho has queued but not yet written to the socket, which is what a
+QoS of 0 leaves behind. The default value is 2 seconds.
 
 ### max_responder_threads
 

@@ -28,6 +28,20 @@ The default value is 1883.
 Maximum period in seconds allowed between communications with the broker.
 The default is 60.
 
+### username
+
+The username for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset; leave both unset when the broker allows anonymous access.
+
+### password
+
+The password for broker authentication.
+Set both `username` and `password`, or neither.
+The default is unset.
+Quote the value if it contains a `#` or `;`.
+The password is removed from the debug configuration log.
+
 ### log_mqtt
 
 Controls the MQTT logging.
@@ -81,11 +95,13 @@ The default value is 300.
 ### startup_max_tries
 
 When performing 'catch up', the maximum number of times to see if the necessary data is available.
+This is the fallback: the 'catchup' ends as soon as the responder sends the final metadata message.
 The default value is 2.
 
 ### startup_wait_before_retry
 
 When performing 'catch up', the amount of time to `wait` for the necessary data.
+This is the fallback: the 'catchup' ends as soon as the responder sends the final metadata message.
 The default value is 10.
 
 ### archive_max_tries
@@ -97,6 +113,49 @@ The default value is 2.
 
 When generating archive records, the amount of time to `wait` for the necessary data.
 The default value is 10.
+
+### catchup_retry_after
+
+When a 'catchup' window does not arrive within this many seconds, the requester asks for it again,
+from the last record it received.
+This covers a request or a response that was lost: without it the binding stays pending, and its
+live archive records stay held, until the next restart.
+A continuation that is already waiting for the previous records to be consumed is not retried.
+A pending catchup waits at least one retry period plus one wait before timing out, so the retry
+can be sent even when the startup wait budget is shorter.
+A value of 0 disables the retry.
+The default value is 60.
+
+### limit
+
+The maximum number of records to request in one 'catchup' response.
+The responder may send fewer, if its `max_limit` is lower.
+While the responder reports that more records are available, the requester asks for the next
+response from the last record it received, but only after it has consumed the previous one.
+A value of 0 requests every missing record in a single response.
+The default value is 0.
+
+### end_timestamp
+
+The timestamp (epoch seconds) of the last record to request when performing a 'catchup'.
+Overrides `limit`.
+This is mainly useful when running the requester
+[standalone](../../standalone/requester/); a normal requester asks for everything it is missing.
+The default value is unset; there is no end timestamp.
+
+### chunk
+
+Ask the responder for a progress message every `chunk` records during a 'catchup'.
+A value below the responder's `batch_size` is raised to `batch_size`: the responder can only
+pace at batch boundaries, so a finer interval would add messages without adding control.
+A value of 0 asks for only the final message.
+The default value is 0.
+
+### metadata_timestamps
+
+Whether the responder sends the timestamp of every record in its progress messages.
+This can make the messages large for a large 'catchup'; use it with `chunk`.
+The default value is false.
 
 ### wait_for_thread_shutdown
 

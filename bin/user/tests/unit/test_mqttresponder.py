@@ -28,11 +28,13 @@ class Event:
 class Properties:
     pass
 
-def create_request_message(data_binding, timestamp, *, user_property=True):
+def create_request_message(data_binding, timestamp, *, user_property=True, metadata=False):
     """ Build an MQTT message carrying a replication request. """
     properties_dict = {'ResponseTopic': helpers.random_string()}
     if user_property:
         properties_dict['UserProperty'] = [('data_binding', data_binding)]
+        if metadata:
+            properties_dict['UserProperty'].append(('metadata', 'true'))
     properties = namedtuple('properties', properties_dict.keys())(**properties_dict)
 
     msg_dict = {
@@ -67,6 +69,12 @@ class TestMQTTResponder(unittest.TestCase):
             }
 
             mocks.mqtt_client.assert_called_once_with(mocks.logger(), client_id, None)
+            # The responder connects without authentication unless configured.
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
+            self.assertIsNone(SUT.config.tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(None)
             # The thread_error event must be shared with the threads,
             # so a thread failure is seen by the service.
             self.assertEqual(SUT.thread_error, mocks.threading.Event())
@@ -98,6 +106,44 @@ class TestMQTTResponder(unittest.TestCase):
             self.assertEqual(SUT.config.request_topic, f'replicate/request/{instance_name}')
 
             self.assertDictEqual(SUT.data_bindings, data_bindings)
+
+    def test_init_with_credentials(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.username, 'mqtt-user')
+            self.assertEqual(SUT.config.password, 'mqtt-secret')
+            SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+
+    def test_blank_credentials_are_unset(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'username': '', 'password': ''})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertIsNone(SUT.config.username)
+            self.assertIsNone(SUT.config.password)
+
+    def test_init_with_tls(self):
+        mock_engine = mock.Mock()
+        tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
+        config, instance_name, binding_name = create_responder_service_config(
+            section_overrides={'tls': tls})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertDictEqual(dict(SUT.config.tls), tls)
+            SUT.mqtt_client.set_tls.assert_called_once_with(SUT.config.tls)
+            # 'tls' is reserved, so it is not treated as a replicating instance.
+            self.assertEqual(SUT.config.instance_name, instance_name)
+            self.assertEqual(list(SUT.data_bindings), [f'{instance_name}/{binding_name}'])
 
     def test_request_topic_appends_the_instance_name(self):
         mock_engine = mock.Mock()
@@ -162,6 +208,8 @@ class TestMQTTResponder(unittest.TestCase):
             # The pool threads stop before the client goes away.
             for thread in SUT.threads:
                 thread.join.assert_called_once_with(3)
+            # paho's socket queue is flushed before the disconnect.
+            mocks.client.wait_for_pending_writes.assert_called_once_with(SUT.config.wait_for_inflight)
             mocks.client.disconnect.assert_called_once_with()
             mocks.client.loop_stop.assert_called_once_with()
             mocks.logger.return_value.info.assert_any_call(None, 'Shutting down.')
@@ -172,6 +220,21 @@ class TestMQTTResponder(unittest.TestCase):
             # The completion is logged directly, because the logger thread has stopped by then.
             mocks.log_direct.assert_called_once_with('MQTTResponder', 'INFO',
                                                      "MQTTResponder is shut down.")
+
+    def test_shutDown_reports_unwritten_messages(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service(queue=True) as mocks:
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+            for thread in SUT.threads:
+                thread.is_alive.return_value = False
+            mocks.client.wait_for_pending_writes.return_value = False
+
+            SUT.shutDown()
+
+            messages = [call[0][1] for call in mocks.logger.return_value.error.call_args_list]
+            self.assertTrue(any('written before disconnecting' in message for message in messages))
 
     def test_new_archive_record(self):
         mock_engine = mock.Mock()
@@ -253,15 +316,63 @@ class TestMQTTResponder(unittest.TestCase):
             mocks.logger.return_value.info.reset_mock()
             mocks.logger.return_value.error.reset_mock()
 
-            # A mapped level dispatches to the mapped logger method.
-            SUT._on_log(None, None, paho_mqtt.MQTT_LOG_ERR, msg)
+            # A mapped level dispatches to the mapped logger method. The wrapper passes
+            # (userdata, level, msg), having dropped paho's client.
+            SUT._on_log(None, paho_mqtt.MQTT_LOG_ERR, msg)
             mocks.logger.return_value.error.assert_called_once_with(
                 None, f'({SUT.config.client_id}) MQTT log: {msg}')
 
             # An unmapped level falls back to info instead of raising KeyError.
-            SUT._on_log(None, None, helpers.random_string(), msg)
+            SUT._on_log(None, helpers.random_string(), msg)
             mocks.logger.return_value.info.assert_called_once_with(
                 None, f'({SUT.config.client_id}) MQTT log: {msg}')
+
+    def test_max_limit_defaults_to_no_limit(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.max_limit, 0)
+
+    def test_max_limit_is_parsed(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(section_overrides={'max_limit': 100})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.max_limit, 100)
+
+    def test_inflight_limit_defaults_to_fifty(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.inflight_limit, 50)
+
+    def test_inflight_limit_is_parsed(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(section_overrides={'inflight_limit': 10})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            self.assertEqual(SUT.config.inflight_limit, 10)
+
+    def test_inflight_limit_zero_is_no_limit(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config(
+            section_overrides={'inflight_limit': 0})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+
+            # PublishTracker spells "no limit" as None.
+            self.assertIsNone(SUT.config.inflight_limit)
 
     def test_on_message(self):
         mock_engine = mock.Mock()
@@ -278,6 +389,22 @@ class TestMQTTResponder(unittest.TestCase):
             data = mocks.queue().put.call_args[0][0]
             self.assertEqual(data['start_timestamp'], timestamp)
             self.assertEqual(data['data_binding'], data_binding)
+            # The request options travel with the queued request.
+            self.assertEqual(data['options'], {'data_binding': data_binding})
+
+    def test_on_message_with_options(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_responder_service_config()
+
+        with patched_responder_service(queue=True, paho=True) as mocks:
+            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+            mocks.paho.client.Properties.return_value = Properties()
+
+            data_binding = next(iter(SUT.data_bindings))
+            SUT._on_message(None, create_request_message(data_binding, 1, metadata=True))
+
+            data = mocks.queue().put.call_args[0][0]
+            self.assertEqual(data['options']['metadata'], 'true')
 
     def test_on_message_no_user_property(self):
         mock_engine = mock.Mock()

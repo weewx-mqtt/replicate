@@ -6,35 +6,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- The responder now treats `request_topic` as a prefix and appends its instance name, matching the
-  requester. The install template sets `request_topic = replicate/request` in both sections, but the
-  requester published to `replicate/request/{instance name}` while the responder subscribed to
-  `replicate/request`, so catch-up requests were never answered. A responder config that set
-  `request_topic` to the full topic, including the instance name, must now use the prefix instead
-  (or remove the option).
-- `configure --validate` reports a `[[Requester]]`/`[[Responder]]` `request_topic` prefix mismatch
-  for a local, enabled pair instead of leaving it to fail silently at runtime.
-- The requester writes replicated secondary-binding records on the WeeWX driver thread instead of
-  paho's network thread. SQLite connections are bound to the thread that opened them, so the
-  callback now only queues the records. Fixes `ProgrammingError: SQLite objects created in a
-  thread can only be used in that same thread` on the first replicated secondary record.
-- `mqttreplicate.py configure` provides configure-mode actions for the whole `[MQTTReplicate]`
-  stanza, including `--validate`, `--create-example` and `--print-configspec`. `--validate`
-  checks the structure and the requester/responder instance, `main` and `[DataBindings]`
-  semantics, and the requester/responder binding pairing when the local responder is enabled and
-  the requester is the station driver.
-- The shared `weewx_common` configuration validator and configurator are adopted; the extension
-  now requires `weewx_common` API 1.2.
-- The install template documents the responder batching options (`batch_size`, `batch_sleep`,
-  `wait_for_inflight`, `log_msg_count`) and notes that the requester is enabled by the station
-  type.
-- Catchup publishing is batched (`batch_size`, default 200, and `batch_sleep`), with in-flight
-  publishes drained at each batch boundary and again at shutdown (`wait_for_inflight`).
-  `throttle_count` and `throttle_sleep` are replaced.
-- Direct logging and the bounded in-flight drain now come from the shared `user.mqttcommon` (API 1.3).
-- The MQTT connection now runs on paho's network loop instead of a custom loop thread; broker
-  connectivity retries automatically until the broker is reachable, and catchup publishing is bounded
-  by a fixed in-flight window before further records are sent.
+### Fixed
+
+- `log_mqtt = true` logs paho's messages again; the requester also honours the option.
+- Replicated secondary-binding records are written on the WeeWX driver thread, fixing SQLite
+  `ProgrammingError` on the first replicated record.
+- The responder treats `request_topic` as a prefix and appends its instance name, matching the
+  requester. A responder that set `request_topic` to the full topic must now use the prefix (or
+  remove the option).
+
+### Changed
+
+- The MQTT connection runs on paho's network loop, retrying broker connectivity automatically.
+  Responses are parsed on the WeeWX driver thread, and catchup publishing is paced in batches
+  (`batch_size`, `batch_sleep`) with a bounded in-flight window (`inflight_limit`) and drained at
+  shutdown (`wait_for_inflight`). `throttle_count` and `throttle_sleep` are replaced. A
+  `publish_qos` of 1 is recommended for large catchups.
+- At startup, the requester finishes filling its archive as soon as the responder reports that
+  it has sent the last record, instead of waiting out the startup retry timeout. An older responder
+  still works: the timeout remains as the fallback.
+- A startup catchup that loses a request or response no longer stalls that binding: the window is
+  requested again after `catchup_retry_after` seconds (default 60, `0` disables) from the last
+  record received. Lost windows, incomplete responses, and the responder's version are reported
+  in the log, and an old responder is distinguished from an incomplete reply.
+- Large catchups can be fetched in windows: `limit` caps the records per response (`max_limit` on
+  the responder), metadata progress can be requested with `chunk` and `metadata_timestamps`, and
+  `end_timestamp` bounds a range. The requester asks for the next window only after storing the
+  previous one, keeping the broker queue bounded for a slow replica.
+- Live archive records that arrive while a binding is still catching up at startup are held until
+  the catchup ends, so an interrupted backfill resumes from where it stopped instead of jumping to
+  the newest record. When it finishes only records newer than the catchup are stored; a timed-out
+  catchup releases them, and shutdown drops them.
+- The responder bounds in-flight publishes (`inflight_limit`, default 50), retries a refused
+  publish instead of dropping the record, and reports a response it could not publish in full;
+  the requester logs the failure.
+- The configuration validator and configurator now come from `weewx_common` (API 1.2), and direct
+  logging and in-flight draining from `user.mqttcommon` (API 1.3).
+
+### Added
+
+- `run_mqttreplicate.py holes` scans replicas for archive gaps; `fix` fills the gaps; `backfill`
+  completes an archive from its newest record and creates a missing database. `fix` and `backfill`
+  write records 200 per transaction and report progress with percentage and time left (and the
+  binding's position among the bindings being processed).
+- `mqttreplicate.py configure` provides `--validate`, `--create-example` and `--print-configspec`
+  for the whole `[MQTTReplicate]` stanza.
+- TLS support with a `[[[tls]]]` subsection (`enable`, `ca_certs`, `certfile`, `certs_required`,
+  `ciphers`, `keyfile`, `tls_version`); `tls` is a reserved instance name, and the two sides can
+  configure TLS independently.
+- Broker authentication with `username` and `password`; set both or neither.
+- The install template documents the responder batching options and notes that the requester is
+  enabled by the station type.
 
 ## [1.1.0]
 

@@ -10,7 +10,7 @@ import configobj
 
 from weecfg.extension import ExtensionInstaller
 
-VERSION = "1.3.0-rc02a"
+VERSION = "1.3.0-rc03a"
 
 MQTTREPLICATE_CONFIG = """
 [MQTTReplicate]
@@ -43,6 +43,37 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 10.
         archive_wait_before_retry = 10
 
+        # When a 'catchup' window does not arrive within this many seconds, ask for it again, from
+        # the last record received.
+        # A value of 0 disables the retry.
+        # The default value is 60.
+        catchup_retry_after = 60
+
+        # The maximum number of records to request in one 'catchup' response.
+        # The responder may send fewer, if its max_limit is lower.
+        # While the responder reports that more records are available, the next response is
+        # requested from the last record received, once the previous one has been consumed.
+        # A value of 0 requests every missing record in a single response.
+        # The default value is 0.
+        limit = 0
+
+        # The timestamp (epoch seconds) of the last record to request.
+        # Bounds the range, not the response: 'limit' still applies to each response.
+        # Mainly useful when running the requester standalone.
+        # The default value is unset.
+        end_timestamp =
+
+        # Ask the responder for a progress message every N records.
+        # Values below the responder's batch_size are raised to it.
+        # A value of 0 asks for only the final message.
+        # The default value is 0.
+        chunk = 0
+
+        # Ask the responder for the timestamp of every record in its progress messages.
+        # Use it with chunk, so each message stays small.
+        # The default value is false.
+        metadata_timestamps = false
+
         # The MQTT QOS when subscribing to a topic.
         # The default value is 1.
         subscribe_qos = 1
@@ -68,6 +99,16 @@ MQTTREPLICATE_CONFIG = """
         # The default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        password =
+
         # Controls the MQTT logging.
         # The default value is false.
         log_mqtt = false
@@ -90,6 +131,39 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 20.
         wait_for_thread_shutdown = 20
 
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Turn TLS on and off.
+            # The default value is true when this section is present.
+            # The install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # The default value is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # The default value is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection.
+            # Specify None to use the defaults.
+            # The default value is None.
+            ciphers = None
+
+            # The private key.
+            # The default value is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # The default value is tlsv12.
+            tls_version = tlsv12
+
         # This configures the replicating instance(s).
         # Each replicating instance name needs to match an entry in a MQTTReplicate [[Responder]] section.
         # A replicating instance consists of a set of primary (source) databases to replicate.
@@ -111,6 +185,11 @@ MQTTREPLICATE_CONFIG = """
         # The default value is 60.
         delta = 60
 
+        # The maximum number of records sent in one response, whatever the requester asks for.
+        # A value of 0 means no limit.
+        # The default value is 0.
+        max_limit = 0
+
         # The number of catchup records published in a batch.
         # After each batch the responder waits for the publishes to be acknowledged.
         # The default value is 200.
@@ -119,6 +198,11 @@ MQTTREPLICATE_CONFIG = """
         # Seconds to sleep between catchup batches, to pace the broker and yield to other threads.
         # The default value is 0.1.
         batch_sleep = 0.1
+
+        # The number of catchup records handed to paho before waiting for acknowledgements.
+        # This keeps paho's own queue from growing; a value of 0 means no limit.
+        # The default value is 50.
+        inflight_limit = 50
 
         # At shutdown, the seconds to wait for in-flight publishes to be acknowledged.
         # The default value is 2.
@@ -162,6 +246,16 @@ MQTTREPLICATE_CONFIG = """
         # The default is 60.
         keepalive = 60
 
+        # The username for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        username =
+
+        # The password for broker authentication.
+        # Set both username and password, or neither.
+        # The default is unset.
+        password =
+
         # Controls the MQTT logging.
         # The default value is false.
         log_mqtt = false
@@ -173,6 +267,39 @@ MQTTREPLICATE_CONFIG = """
         # The request topic is the topic that the requester uses to request 'catchup'/'backfill' data.
         # So, the responser subscribes to this topic
         request_topic = replicate/request
+
+        # The TLS options that are passed to the tls_set method of the MQTT client.
+        [[[tls]]]
+            # Turn TLS on and off.
+            # The default value is true when this section is present.
+            # The install template sets it to false.
+            enable = false
+
+            # Path to the Certificate Authority certificate files that are trusted by this client.
+            ca_certs =
+
+            # The PEM encoded client certificate and private key.
+            # The default value is None.
+            certfile = None
+
+            # The certificate requirements that the client imposes on the broker.
+            # Valid values: none, optional, required
+            # The default value is required.
+            certs_required = required
+
+            # The encryption ciphers that are allowable for this connection.
+            # Specify None to use the defaults.
+            # The default value is None.
+            ciphers = None
+
+            # The private key.
+            # The default value is None.
+            keyfile = None
+
+            # The version of the SSL/TLS protocol to be used.
+            # Valid values: sslv2, sslv23, sslv3, tls, tlsv1, tlsv11, tlsv12
+            # The default value is tlsv12.
+            tls_version = tlsv12
 
         # This configures the replicating instance.
         # There can be only one replicating instance in a running WeeWX instance
