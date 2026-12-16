@@ -319,7 +319,7 @@ def format_fix_stored(stored_by_binding):
     return lines
 
 
-def fill_gaps(fixer, plans, interval):
+def fill_gaps(fixer, plans, interval):  # pylint: disable=too-many-locals
     """ Fill the gaps one at a time; return how many records each binding stored.
 
     Only one catchup per binding may be in flight: the requester keeps the window start, end and
@@ -616,7 +616,7 @@ if __name__ == '__main__':
         end_delay_ts = end_period_ts + archive_delay
         return end_delay_ts - current_time
 
-    def run_requester(options, config_dict, engine):
+    def run_requester(options, config_dict, engine):  # pylint: disable=too-many-locals
         ''' Run as a requester in 'standalone mode'. '''
         # Need to setup python path before importing - pylint: disable=import-outside-toplevel
         import weeutil
@@ -694,7 +694,7 @@ if __name__ == '__main__':
             print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
         return 1 if any(remaining.values()) else 0
 
-    def run_backfill(options, config_dict, engine):
+    def run_backfill(options, config_dict, engine):  # pylint: disable=too-many-locals
         ''' Complete each replicated archive from its newest record onwards. Returns the exit status. '''
         # Need to setup python path before importing - pylint: disable=import-outside-toplevel
         import mqttreplicate

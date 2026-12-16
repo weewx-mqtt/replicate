@@ -436,7 +436,7 @@ class MQTTResponderConfig:
 
 def parse_responder_config(config_dict, logger):
     ''' Parse the responder's configuration options. '''
-    client_id = 'MQTTReplicateRespond-' + str(random.randint(1000, 9999))
+    client_id = 'MQTTReplicateRespond-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     service_dict = config_dict.get('MQTTReplicate', {}).get('Responder', {})
     enabled = to_bool(service_dict.get('enable', True))
@@ -561,7 +561,7 @@ class MQTTResponder(weewx.engine.StdService):
         self.mqtt_client.connect_async(self.config.host, self.config.port, self.config.keepalive)
         self.mqtt_client.loop_start()
 
-    def shutDown(self):
+    def shutDown(self):  # (WeeWX API name) pylint: disable=invalid-name
         """ Stop the responder threads and close the databases. """
         if not self.enabled:
             self.logger.shutdown(self.config.wait_for_thread_shutdown)
@@ -1096,7 +1096,7 @@ class MQTTRequesterConfig:
 
 def parse_requester_config(config_dict, logger):
     ''' Parse the requester's configuration options. '''
-    client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))
+    client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     stn_dict = config_dict['MQTTReplicate']['Requester']
     exclude_keys = ['password']
@@ -1569,7 +1569,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         """ The archive interval. """
         return self.config.archive_interval
 
-    def genStartupRecords(self, _lastgood_ts):
+    def genStartupRecords(self, _lastgood_ts):  # (WeeWX API name) pylint: disable=invalid-name
         """ Yield the archive records missing from the local database. """
         record_count = 0
         record = {'dateTime': 0}
@@ -1588,7 +1588,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                          f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}"
                          f"{self._reported_catchup_count()}")
 
-    def genArchiveRecords(self, _lastgood_ts):
+    def genArchiveRecords(self, _lastgood_ts):  # (WeeWX API name) pylint: disable=invalid-name
         """ Yield the archive records generated since the last good record. """
         yield from self.gen_replica_record(self.config.archive_max_tries,
                                            self.config.archive_wait_before_retry)
@@ -1755,7 +1755,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self.catchup_end.clear()
         self.catchup_awaiting.clear()
 
-    def genLoopPackets(self):
+    def genLoopPackets(self):  # (WeeWX API name) pylint: disable=invalid-name
         """ Yield the loop packets requested by WeeWX. """
         while True:
             self._process_messages()
@@ -1768,7 +1768,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             yield {'dateTime': int(self.the_time + 0.5),
                    'usUnits': weewx.US}
 
-    def closePort(self):
+    def closePort(self):  # (WeeWX API name) pylint: disable=invalid-name
         """Run when an engine shutdown is requested."""
         self.logger.info(None, "Shutting down.")
         self.logger.info(None, "Shutting down the loop.")
