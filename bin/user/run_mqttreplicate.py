@@ -74,6 +74,17 @@ def format_timestamp(timestamp):
     return time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(timestamp))
 
 
+def parse_start(value):
+    """ Parse a local date, optionally with a time, into an epoch timestamp. """
+    text = value.strip().replace('T', ' ')
+    for pattern in ('%Y-%m-%d', '%Y-%m-%d %H:%M', '%Y-%m-%d %H:%M:%S'):
+        try:
+            return int(time.mktime(time.strptime(text, pattern)))
+        except ValueError:
+            continue
+    raise ValueError(f"invalid date/time '{value}', expected YYYY-MM-DD [HH:MM[:SS]]")
+
+
 def format_duration(seconds):
     """ Render a remaining time as hours and minutes, or minutes and seconds. """
     seconds = max(int(seconds), 0)
@@ -266,6 +277,14 @@ def store_gap(writer, records):
     return writer.stored
 
 
+def filter_gaps(gaps, interval, start):
+    """ Keep the gaps with a missing record at or after the start timestamp. """
+    if start is None:
+        return gaps
+    return [(previous, missing) for previous, missing in gaps
+            if previous + missing * interval >= start]
+
+
 def scan_plan(config_dict, requester_section, interval, options):
     """ Scan the selected bindings and print the repair plan.
 
@@ -273,6 +292,7 @@ def scan_plan(config_dict, requester_section, interval, options):
     not be scanned. """
     plans = []
     failed = False
+    start = getattr(options, 'start', None)
     for instance, binding_name, secondary_name in binding_names(requester_section, options.binding):
         name = f'{instance}/{binding_name}'
         try:
@@ -282,6 +302,7 @@ def scan_plan(config_dict, requester_section, interval, options):
             failed = True
             continue
 
+        gaps = filter_gaps(gaps, interval, start)
         for line in format_fix_report(name, gaps, interval, options.max_gaps):
             print(line)
         if gaps:
@@ -318,17 +339,17 @@ def fill_gaps(fixer, plans, interval):
     return stored
 
 
-def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None):
+def remaining_gaps(config_dict, requester_section, interval, tolerance, only=None, start=None):
     """ Re-scan the selected bindings; return {name: number of gaps left}. """
     remaining = {}
     for instance, binding_name, secondary_name in binding_names(requester_section, only):
         _total, gaps = scan_binding(config_dict, secondary_name, interval, tolerance)
-        remaining[f'{instance}/{binding_name}'] = len(gaps)
+        remaining[f'{instance}/{binding_name}'] = len(filter_gaps(gaps, interval, start))
     return remaining
 
 
 def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-many-positional-arguments
-                        name, secondary_name, interval, tolerance, max_gaps):
+                        name, secondary_name, interval, tolerance, max_gaps, start=None):
     """ Scan one binding and print its report. Returns (gaps found, scan failed). """
     try:
         total, gaps = scan_binding(config_dict, secondary_name, interval, tolerance)
@@ -337,6 +358,7 @@ def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-m
         print(f'{name}: could not be scanned: {type(exception).__name__}: {exception}')
         return False, True
 
+    gaps = filter_gaps(gaps, interval, start)
     for line in format_gap_report(name, total, gaps, max_gaps):
         print(line)
     return bool(gaps), False
@@ -469,6 +491,9 @@ if __name__ == '__main__':
                                help='Seconds an interval may be stretched without being a gap.')
         subparser.add_argument('--max-gaps', type=int, default=10,
                                help='The number of gaps to report for each binding.')
+        subparser.add_argument('--start', type=parse_start,
+                               help='Only consider gaps at or after this local date/time '
+                                    '(YYYY-MM-DD [HH:MM[:SS]]).')
         subparser.add_argument('--dry-run', action='store_true',
                                help='Report the requests without making them.')
 
@@ -513,6 +538,9 @@ if __name__ == '__main__':
                                help='Seconds an interval may be stretched without being a gap.')
         subparser.add_argument('--max-gaps', type=int, default=10,
                                help='The number of gaps to report for each binding.')
+        subparser.add_argument('--start', type=parse_start,
+                               help='Only consider gaps at or after this local date/time '
+                                    '(YYYY-MM-DD [HH:MM[:SS]]).')
 
         return subparser
 
@@ -647,7 +675,8 @@ if __name__ == '__main__':
         print(f'Stored {stored} archive records.')
 
         remaining = remaining_gaps(config_dict, requester_section, interval,
-                                   options.tolerance, options.binding)
+                                   options.tolerance, options.binding,
+                                   getattr(options, 'start', None))
         for name, count in remaining.items():
             print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
         return 1 if any(remaining.values()) else 0
@@ -708,7 +737,8 @@ if __name__ == '__main__':
         for instance, binding_name, secondary_name in binding_names(requester, options.binding):
             binding_found, binding_failed = report_binding_gaps(
                 config_dict, f'{instance}/{binding_name}', secondary_name,
-                interval, options.tolerance, options.max_gaps)
+                interval, options.tolerance, options.max_gaps,
+                getattr(options, 'start', None))
             found = found or binding_found
             failed = failed or binding_failed
 

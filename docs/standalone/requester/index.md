@@ -64,6 +64,12 @@ The default is 0.
 The number of gaps reported for each binding.
 The default is 10.
 
+### --start
+
+Only consider gaps with a missing record at or after this local date or date and time.
+The date is `YYYY-MM-DD`; a time (`HH:MM` or `HH:MM:SS`) is optional, and a `T` may separate them.
+The default considers every gap.
+
 The exit status is 0 when no gaps are found, 1 when a binding has gaps, and 2 when a binding could
 not be scanned: a database schema module that is not importable is reported for that binding and
 the scan continues with the rest.

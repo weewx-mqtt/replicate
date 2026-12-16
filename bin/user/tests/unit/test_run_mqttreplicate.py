@@ -9,6 +9,7 @@
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,6 +126,25 @@ class TestRunMQTTReplicate(unittest.TestCase):
 
     def test_gap_requests_of_no_gaps(self):
         self.assertEqual(user.run_mqttreplicate.gap_requests([], 300), [])
+
+    def test_parse_start_accepts_a_date_with_optional_time(self):
+        parse_start = user.run_mqttreplicate.parse_start
+        expected_date = int(time.mktime(time.strptime('2024-01-02', '%Y-%m-%d')))
+        expected_time = int(time.mktime(time.strptime('2024-01-02 03:04:05', '%Y-%m-%d %H:%M:%S')))
+
+        self.assertEqual(parse_start('2024-01-02'), expected_date)
+        self.assertEqual(parse_start('2024-01-02 03:04'), expected_date + 3 * 3600 + 4 * 60)
+        self.assertEqual(parse_start('2024-01-02T03:04:05'), expected_time)
+        with self.assertRaises(ValueError):
+            parse_start('not a date')
+
+    def test_filter_gaps_can_ignore_gaps_before_the_start(self):
+        gaps = [(0, 1), (300, 2), (900, 1)]
+
+        # The first gap ends at 300; the second ends at 900; the third ends at 1200.
+        self.assertEqual(user.run_mqttreplicate.filter_gaps(gaps, 300, 600),
+                         [(300, 2), (900, 1)])
+        self.assertEqual(user.run_mqttreplicate.filter_gaps(gaps, 300, None), gaps)
 
     def test_binding_names_skips_the_tls_section(self):
         requester = configobj.ConfigObj({
@@ -496,6 +516,19 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(plans, [('weather/wx_binding', [(600, 1)])])
         self.assertFalse(failed)
 
+    def test_the_plan_can_ignore_gaps_before_the_start(self):
+        requester = configobj.ConfigObj({
+            'weather': {'wx_binding': {'secondary_data_binding': 'secondarydb_binding'}},
+        })
+
+        options = SimpleNamespace(tolerance=0, max_gaps=10, binding=None, start=600)
+        with mock.patch.object(user.run_mqttreplicate, 'scan_binding',
+                               return_value=(4, [(0, 1), (900, 1)])):
+            with mock.patch('builtins.print'):
+                plans, _failed = user.run_mqttreplicate.scan_plan({}, requester, 300, options)
+
+        self.assertEqual(plans, [('weather/wx_binding', [(900, 1)])])
+
     def test_the_plan_reports_an_unscannable_binding(self):
         requester = configobj.ConfigObj({
             'weather': {'cmon_binding': {'secondary_data_binding': 'secondary_cmon_binding'}},
@@ -524,13 +557,14 @@ class TestRunMQTTReplicate(unittest.TestCase):
     def test_fix_help(self):
         result = self.run_standalone('fix', '--help')
         self.assertIn('Fill the gaps in the replicated databases.', result.stdout)
-        for option in ('--binding', '--interval', '--tolerance', '--max-gaps', '--dry-run'):
+        for option in ('--binding', '--interval', '--tolerance', '--max-gaps',
+                       '--start', '--dry-run'):
             self.assertIn(option, result.stdout)
 
     def test_holes_help(self):
         result = self.run_standalone('holes', '--help')
         self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
-        for option in ('--binding', '--interval', '--tolerance', '--max-gaps'):
+        for option in ('--binding', '--interval', '--tolerance', '--max-gaps', '--start'):
             self.assertIn(option, result.stdout)
 
     def test_backfill_help(self):
