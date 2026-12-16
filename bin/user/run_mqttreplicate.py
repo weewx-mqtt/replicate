@@ -378,15 +378,15 @@ def report_binding_gaps(config_dict,  # pylint: disable=too-many-arguments,too-m
 
 def scan_archive(manager, interval, tolerance=0):
     """ Return (record count, gaps) for one manager's archive table. """
-    total = manager.getSql(f'SELECT COUNT(*) FROM {manager.table_name}')[0]
-    timestamps = manager.genSql(f'SELECT dateTime FROM {manager.table_name} ORDER BY dateTime')
+    total = manager.getSql(f'SELECT COUNT(*) FROM {manager.table_name}')[0]  # nosec B608 - table_name is from the DB manager
+    timestamps = manager.genSql(f'SELECT dateTime FROM {manager.table_name} ORDER BY dateTime')  # nosec B608 - table_name is from the DB manager
     gaps = list(find_gaps((row[0] for row in timestamps), interval, tolerance))
     return total, gaps
 
 
 def archive_extent(manager):
     """ Return (record count, newest timestamp) for one manager's archive table. """
-    return manager.getSql(f'SELECT COUNT(*), MAX(dateTime) FROM {manager.table_name}')
+    return manager.getSql(f'SELECT COUNT(*), MAX(dateTime) FROM {manager.table_name}')  # nosec B608 - table_name is from the DB manager
 
 
 def backfill_plan(writers, requester_section, only=None):

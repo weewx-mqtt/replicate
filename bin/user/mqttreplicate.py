@@ -875,7 +875,7 @@ class MQTTResponderThread(threading.Thread):
     def _count_range(self, data, end_timestamp):
         ''' Count the records in the request's range before the response streams. '''
         dbmanager = self.data_bindings[data['data_binding']]['dbmanager']
-        sql = f"SELECT COUNT(*) FROM {dbmanager.table_name} WHERE dateTime > ?"
+        sql = f"SELECT COUNT(*) FROM {dbmanager.table_name} WHERE dateTime > ?"  # nosec B608 - table_name is from the DB manager
         params = (data['start_timestamp'],)
         if end_timestamp is not None:
             sql += " AND dateTime <= ?"
