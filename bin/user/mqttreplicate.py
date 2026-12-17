@@ -35,7 +35,7 @@ from user import weewx_common
 
 # All the weewx-mqtt extensions ship their own copy of mqttcommon. Fail loudly when the
 # loaded copy is older than this extension needs, instead of with a mysterious error later.
-if getattr(mqttcommon, 'MQTTCOMMON_API', (0, 0)) < (1, 3):
+if getattr(mqttcommon, 'MQTTCOMMON_API', (0, 0)) < (1, 4):
     raise ImportError("user.mqttcommon is too old. An older weewx-mqtt extension likely overwrote it during"
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
@@ -45,7 +45,7 @@ if getattr(weewx_common, 'WEEWX_COMMON_API', (0, 0)) < (1, 2):
     raise ImportError("user.weewx_common is too old. An older weewx-mqtt extension likely overwrote it during"
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
-VERSION = "1.3.0-rc03a"
+VERSION = "1.3.0-rc04a"
 DRIVER_NAME = 'MQTTRequester'
 DRIVER_VERSION = VERSION
 REQUEST_TOPIC = 'replicate/request'
@@ -315,7 +315,9 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
     def _client_on_connect(self, _client, userdata, flags, reason_code, _properties):
         if self.log_connection:
             rc = int(reason_code.value)
-            self.logger.info(None, f"Connected with result code {rc}, {paho.mqtt.client.error_string(rc)}")
+            self.logger.info(None,
+                             f"Connected with result code {rc}, "
+                             f"{mqttcommon.reason_code_string(mqttcommon.API_V2_MQTT5, 'on_connect', reason_code)}")
             self.logger.info(None, f"Connection flags: {str(flags)}.")
         self._on_connect(userdata)
 
@@ -324,7 +326,8 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
 
     def _client_on_disconnect(self, _client, userdata, _flags, reason_code, _properties):
         rc = int(reason_code.value)
-        msg_text = f"Disconnected with result code {rc}, {paho.mqtt.client.error_string(rc)}"
+        msg_text = (f"Disconnected with result code {rc}, "
+                    f"{mqttcommon.reason_code_string(mqttcommon.API_V2_MQTT5, 'on_disconnect', reason_code)}")
         if rc == 0:
             if self.log_connection:
                 self.logger.info(None, msg_text)

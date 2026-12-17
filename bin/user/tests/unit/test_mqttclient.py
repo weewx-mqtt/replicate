@@ -35,18 +35,18 @@ class TestMQTTClient(unittest.TestCase):
     def test_a_connection_is_informational(self):
         SUT, mock_logger, _ = self._make_client()
         SUT.on_connect = mock.Mock()
-        reason_code = mock.Mock(value=0)
+        reason_code = mock.Mock(value=0, getName=mock.Mock(return_value='Success'))
 
         SUT._client_on_connect(None, 'userdata', {'session present': 0}, reason_code, None)
 
-        mock_logger.info.assert_any_call(None, "Connected with result code 0, No error.")
+        mock_logger.info.assert_any_call(None, "Connected with result code 0, Success.")
         mock_logger.info.assert_any_call(None, "Connection flags: {'session present': 0}.")
         mock_logger.debug.assert_not_called()
 
     def test_a_per_request_connection_is_quiet(self):
         SUT, mock_logger, _ = self._make_client(log_connection=False)
         SUT.on_connect = mock.Mock()
-        reason_code = mock.Mock(value=0)
+        reason_code = mock.Mock(value=0, getName=mock.Mock(return_value='Success'))
 
         SUT._client_on_connect(None, 'userdata', {}, reason_code, None)
         SUT._client_on_disconnect(None, 'userdata', None, reason_code, None)
@@ -56,12 +56,12 @@ class TestMQTTClient(unittest.TestCase):
 
     def test_a_per_request_disconnect_error_is_still_logged(self):
         SUT, mock_logger, _ = self._make_client(log_connection=False)
-        reason_code = mock.Mock(value=7)
+        reason_code = mock.Mock(value=128, getName=mock.Mock(return_value='Unspecified error'))
 
         SUT._client_on_disconnect(None, 'userdata', None, reason_code, None)
 
         mock_logger.error.assert_called_once_with(
-            None, f"Disconnected with result code 7, {user.mqttreplicate.paho.mqtt.client.error_string(7)}")
+            None, "Disconnected with result code 128, Unspecified error.")
         mock_logger.info.assert_not_called()
 
     def test_the_log_callback_drops_the_client(self):
@@ -137,25 +137,25 @@ class TestMQTTClient(unittest.TestCase):
 
     def test_a_requested_disconnect_is_informational(self):
         SUT, mock_logger, _ = self._make_client()
-        reason_code = mock.Mock(value=0)
+        reason_code = mock.Mock(value=0, getName=mock.Mock(return_value='Normal disconnection'))
 
         SUT._client_on_disconnect(None, None, None, reason_code, None)
 
-        mock_logger.info.assert_called_once_with(None, "Disconnected with result code 0, No error.")
+        mock_logger.info.assert_called_once_with(None, "Disconnected with result code 0, Normal disconnection.")
         mock_logger.error.assert_not_called()
 
     def test_an_unexpected_disconnect_is_an_error(self):
         SUT, mock_logger, _ = self._make_client()
-        reason_code = mock.Mock(value=7)
+        reason_code = mock.Mock(value=128, getName=mock.Mock(return_value='Unspecified error'))
         SUT.on_disconnect = mock.Mock()
 
         SUT._client_on_disconnect(None, 'userdata', None, reason_code, None)
 
         mock_logger.error.assert_called_once_with(
-            None, f"Disconnected with result code 7, {user.mqttreplicate.paho.mqtt.client.error_string(7)}")
+            None, "Disconnected with result code 128, Unspecified error.")
         mock_logger.info.assert_not_called()
         # A registered handler still receives the normalized result code.
-        SUT.on_disconnect.assert_called_once_with('userdata', 7)
+        SUT.on_disconnect.assert_called_once_with('userdata', 128)
 
     def test_pending_writes_are_quiet_immediately(self):
         SUT, _, _ = self._make_client()
