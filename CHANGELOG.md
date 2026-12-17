@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The requester aborts startup when its subscriptions are not set within the connect timeout.
 - Log connection and disconnect failures with their MQTT v5 reason code description
   instead of paho's generic `Unknown error`.
 - `log_mqtt = true` logs paho's messages again; the requester also honours the option.

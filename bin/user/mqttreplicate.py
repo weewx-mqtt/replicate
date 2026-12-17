@@ -1223,7 +1223,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
 
         self.logger.debug(None, "Waiting for subscriptions to be set.")
         if not self.subscribed.wait(CONNECT_TIMEOUT):
-            self.logger.error(None, f"Subscriptions were not set within {CONNECT_TIMEOUT} seconds.")
+            message = f"Subscriptions were not set within {CONNECT_TIMEOUT} seconds."
+            self.logger.error(None, message)
+            raise ValueError(message)
 
         if request_missing:
             # Request any possible missing records

@@ -263,6 +263,20 @@ class TestMQTTRequester(unittest.TestCase):
             }
             self.assertDictEqual(SUT.data_bindings, expected_results)
 
+    def test_init_aborts_when_subscriptions_time_out(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config()
+
+        with patched_requester() as mocks:
+            user.mqttreplicate.threading.Event.return_value.wait.return_value = False
+            with self.assertRaises(ValueError) as error:
+                user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            message = f"Subscriptions were not set within {user.mqttreplicate.CONNECT_TIMEOUT} seconds."
+            self.assertEqual(str(error.exception), message)
+            mocks.logger.return_value.error.assert_called_with(None, message)
+            mocks.mqtt_client.return_value.publish.assert_not_called()
+
     def test_init_with_credentials(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(
