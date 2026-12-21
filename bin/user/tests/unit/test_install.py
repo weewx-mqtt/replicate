@@ -84,8 +84,10 @@ class TestInstallConfig(unittest.TestCase):
 
     def test_both_sections_have_the_credentials_options(self):
         for side in ('Requester', 'Responder'):
-            for option in ('username', 'password'):
+            for option in ('username', 'password', 'send_username_without_password'):
                 self.assertIn(option, self.config['MQTTReplicate'][side].scalars)
+            self.assertEqual(
+                self.config['MQTTReplicate'][side]['send_username_without_password'], 'false')
 
     def test_both_sections_have_the_tls_options(self):
         for side in ('Requester', 'Responder'):

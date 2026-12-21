@@ -240,7 +240,7 @@ class TestMQTTRequester(unittest.TestCase):
             # The requester connects without authentication unless configured.
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
-            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None, username_only=False)
             self.assertIsNone(SUT.config.tls)
             SUT.mqtt_client.set_tls.assert_called_once_with(None)
             # paho's network loop owns the connection and the reconnect.
@@ -289,7 +289,48 @@ class TestMQTTRequester(unittest.TestCase):
 
             self.assertEqual(SUT.config.username, 'mqtt-user')
             self.assertEqual(SUT.config.password, 'mqtt-secret')
-            SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+            SUT.mqtt_client.set_credentials.assert_called_once_with(
+                'mqtt-user', 'mqtt-secret', username_only=False)
+            self.assertIn('mqtt-user', repr(mocks.logger.return_value.debug.call_args_list))
+
+    def test_init_with_username_only_authentication(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(requester_overrides={
+            'username': 'secret-username',
+            'password': '',
+            'send_username_without_password': 'true',
+        })
+
+        with patched_requester() as mocks:
+            mocks.manager.open_manager.return_value = mock.Mock()
+            SUT = user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertEqual(SUT.config.username, 'secret-username')
+            self.assertIsNone(SUT.config.password)
+            self.assertTrue(SUT.config.send_username_without_password)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(
+                'secret-username', None, username_only=True)
+            logged = repr(mocks.logger.return_value.debug.call_args_list +
+                          mocks.logger.return_value.info.call_args_list)
+            self.assertNotIn('secret-username', logged)
+            mocks.logger.return_value.info.assert_any_call(
+                None, 'MQTT authentication: username without a password (username hidden).')
+
+    def test_invalid_username_only_credentials_stop_before_client_creation(self):
+        mock_engine = mock.Mock()
+        config, _, _ = create_requester_config(requester_overrides={
+            'username': 'secret-username',
+            'password': 'secret-password',
+            'send_username_without_password': 'true',
+        })
+
+        with patched_requester() as mocks:
+            with self.assertRaisesRegex(ValueError, 'cannot use a password') as error:
+                user.mqttreplicate.MQTTRequester(config, mock_engine)
+
+            self.assertNotIn('secret-username', str(error.exception))
+            self.assertNotIn('secret-password', str(error.exception))
+            mocks.mqtt_client.assert_not_called()
 
     def test_blank_credentials_are_unset(self):
         mock_engine = mock.Mock()

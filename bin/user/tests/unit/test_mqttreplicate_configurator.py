@@ -431,6 +431,72 @@ class TestValidateCredentials(ValidationHelpers):
         self.assertEqual(return_code, 1)
         self.assertIn("The [[Responder]] section must set both 'username' and 'password', or neither.", out)
 
+    def test_requester_username_only_authentication_is_valid(self):
+        return_code, out, err = self._config(
+            requester={
+                'username': 'user',
+                'password': '',
+                'send_username_without_password': 'true',
+                'weather': self._main(),
+            },
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_responder_username_only_authentication_is_valid(self):
+        return_code, out, err = self._config(
+            requester={'weather': self._main()},
+            responder={
+                'enable': 'true',
+                'username': 'user',
+                'send_username_without_password': 'true',
+                'weather': {'wx_binding': {'type': 'main'}},
+            })
+
+        self.assertEqual(return_code, 0)
+        self.assertEqual(out, '')
+        self.assertEqual(err, '')
+
+    def test_username_only_requires_a_nonempty_requester_username(self):
+        return_code, out, _ = self._config(
+            requester={
+                'send_username_without_password': 'true',
+                'weather': self._main(),
+            },
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('Username-only authentication requires a non-empty username.', out)
+
+    def test_username_only_rejects_a_responder_password_without_echoing_it(self):
+        return_code, out, _ = self._config(
+            requester={'weather': self._main()},
+            responder={
+                'enable': 'true',
+                'username': 'api-key',
+                'password': 'secret-password',
+                'send_username_without_password': 'true',
+                'weather': {'wx_binding': {'type': 'main'}},
+            })
+
+        self.assertEqual(return_code, 1)
+        self.assertIn('Username-only authentication cannot use a password.', out)
+        self.assertNotIn('secret-password', out)
+
+    def test_username_only_rejects_an_invalid_flag(self):
+        return_code, out, _ = self._config(
+            requester={
+                'username': 'user',
+                'send_username_without_password': 'maybe',
+                'weather': self._main(),
+            },
+            responder={'enable': 'false'})
+
+        self.assertEqual(return_code, 1)
+        self.assertIn("Invalid 'send_username_without_password' option for [[Requester]]", out)
+
 
 class TestValidateCrossSide(ValidationHelpers):
     """ The conditional requester/responder parity check. """

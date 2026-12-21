@@ -79,7 +79,17 @@ class TestMQTTClient(unittest.TestCase):
         with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
             SUT.set_credentials('username', 'password')
 
-            mock_apply_credentials.assert_called_once_with(SUT.client, 'username', 'password')
+            mock_apply_credentials.assert_called_once_with(
+                SUT.client, 'username', 'password', username_only=False)
+
+    def test_username_only_credentials_are_applied_to_the_client(self):
+        SUT, _, _ = self._make_client()
+
+        with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
+            SUT.set_credentials('username', None, username_only=True)
+
+            mock_apply_credentials.assert_called_once_with(
+                SUT.client, 'username', None, username_only=True)
 
     def test_tls_is_configured_when_enabled(self):
         SUT, _, _ = self._make_client()

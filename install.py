@@ -100,14 +100,19 @@ MQTTREPLICATE_CONFIG = """
         keepalive = 60
 
         # The username for broker authentication.
-        # Set both username and password, or neither.
+        # Set both username and password, or neither, unless send_username_without_password is true.
         # The default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither.
+        # Set both username and password, or neither, unless send_username_without_password is true.
         # The default is unset.
         password =
+
+        # Send the username without a password.
+        # Requires a non-empty username and an unset or empty password.
+        # The default is false.
+        send_username_without_password = false
 
         # Controls the MQTT logging.
         # The default value is false.
@@ -268,14 +273,19 @@ MQTTREPLICATE_CONFIG = """
         keepalive = 60
 
         # The username for broker authentication.
-        # Set both username and password, or neither.
+        # Set both username and password, or neither, unless send_username_without_password is true.
         # The default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither.
+        # Set both username and password, or neither, unless send_username_without_password is true.
         # The default is unset.
         password =
+
+        # Send the username without a password.
+        # Requires a non-empty username and an unset or empty password.
+        # The default is false.
+        send_username_without_password = false
 
         # Controls the MQTT logging.
         # The default value is false.
