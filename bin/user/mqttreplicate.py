@@ -1463,6 +1463,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             # Specifically catch the validation errors to prevent silent data loss
             self.logger.error(None, f"Validation error: {exception}")
             # Don't raise the exception so that other records can still be processed
+            raise exception
         except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
