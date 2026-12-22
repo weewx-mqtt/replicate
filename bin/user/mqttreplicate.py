@@ -1247,30 +1247,14 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         # Cache for database schemas to avoid repeated PRAGMA queries
         self._schema_cache = {}
 
-    def _check_all_fields_match_schema(self, dbmanager, table_name, record_fields):
+    def _check_all_fields_match_schema(self, dbmanager, data_binding, record_fields):
         """Check that all fields in the record exist in the database table schema."""
-        try:
-            # Check if we have cached schema for this table
-            if table_name in self._schema_cache:
-                db_columns = self._schema_cache[table_name]
-            else:
-                # Get actual columns from database table using PRAGMA
-                cursor = dbmanager.db.cursor()
-                cursor.execute(f"PRAGMA table_info({table_name})")
-                db_columns = set(column[1] for column in cursor.fetchall())
-                # Cache the schema for this table
-                self._schema_cache[table_name] = db_columns
-            
-            # Check if all record fields exist in database
-            missing_fields = record_fields - db_columns
-            
-            if missing_fields:
-                # This is where the silent data loss would occur
-                raise ValueError(f"Field(s) {missing_fields} in record would cause silent data loss "
-                               f"because they don't exist in database table '{table_name}'")
-            
-        except Exception as e:
-            raise ValueError(f"Error checking database schema for table '{table_name}': {e}")
+        db_columns = set(dbmanager.sqlkeys)
+        self._schema_cache[data_binding] = db_columns
+        missing_fields = record_fields - db_columns
+
+        if missing_fields:
+            raise ValueError(f"Field(s) {missing_fields} in record would cause silent data loss in '{data_binding}'")
 
     def _add_data_binding(self, config_dict, instance_name, primary_name, binding):
         ''' Add one data binding, tracking the 'main' binding. '''
@@ -1464,14 +1448,19 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             # Validate that all fields in the record exist in database table schema
             # This prevents silent data loss when fields from MQTT messages don't exist in DB tables
             dbmanager_for_binding = self.data_bindings[data_binding]['dbmanager']
-            table_name = dbmanager_for_binding.table_name
             
             # Check that all fields in the record exist in database table schema
             record_fields = set(record.keys())
-            if record_fields:  # Only check if there are fields to validate
-                self._check_all_fields_match_schema(dbmanager_for_binding, table_name, record_fields)
+            if record_fields:  # Only check if there are fields to validate                
+                self._check_all_fields_match_schema(dbmanager_for_binding, data_binding, record_fields)
             
+            # Execute the actual write operation - this should not be wrapped in a try/except
+            # that would interfere with normal operation, as it's expected to work for valid records
             self.data_bindings[data_binding]['dbmanager'].addRecord(record)
+        except ValueError as exception:
+            # Specifically catch the validation errors to prevent silent data loss
+            self.logger.error(None, f"Validation error: {exception}")
+            # Don't raise the exception so that other records can still be processed
         except Exception as exception:  # (want to catch all) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")

@@ -215,6 +215,15 @@ class BatchedWriter:  # pylint: disable=too-many-instance-attributes
         self.status = None
         self.started = time.time()
 
+    @property
+    def sqlkeys(self):
+        """Return the SQL keys from the wrapped manager, or a default if not available."""
+        # Try to get sqlkeys from the wrapped manager
+        if hasattr(self.manager, 'sqlkeys'):
+            return self.manager.sqlkeys
+        # If the wrapped manager doesn't have sqlkeys, return None or empty list
+        return None
+
     def start_range(self, missing=None, progress_every=PROGRESS_RECORDS, status=None):
         """ Start counting a new range; 'missing' is its expected size, or None when unknown. """
         self.flush()

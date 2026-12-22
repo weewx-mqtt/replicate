@@ -39,6 +39,21 @@
             ],
             "console": "integratedTerminal"
         },
+    {
+        //richbell@weather-dev:~/weewx-data $ PYTHONPATH="bin:../weewx/src" python3 bin/user/run_mqttreplicate.py backfill --install-type git --config-file ~/weewx-data/weewx.conf
+
+            "name": "backfill",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "bin/user/run_mqttreplicate.py",
+            "args": [
+                "backfill",
+                "--config-file", "~/weewx-data/weewx.conf",
+                "--install-type", "git",
+                //"--debug", "off",
+            ],
+            "console": "integratedTerminal"
+        },
         {
             "justMyCode": false ,
             "name": "responder",
