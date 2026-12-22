@@ -1254,7 +1254,9 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         missing_fields = record_fields - db_columns
 
         if missing_fields:
-            raise ValueError(f"Field(s) {missing_fields} in record would cause silent data loss in '{data_binding}'")
+            error_msg = f"Field(s) {missing_fields} in '{data_binding}'"
+            self.logger.error(None, error_msg)
+            raise ValueError(error_msg)
 
     def _add_data_binding(self, config_dict, instance_name, primary_name, binding):
         ''' Add one data binding, tracking the 'main' binding. '''
