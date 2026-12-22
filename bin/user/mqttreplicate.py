@@ -1398,6 +1398,8 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
                 return
 
             self._store_record(data_binding, record)
+        except ValueError:
+            raise
         except Exception as exception:  # (want to catch all ) pylint: disable=broad-exception-caught
             self.logger.error(None, f"Response failed with {type(exception)} and reason {exception}.")
             self.logger.error(None, f"{traceback.format_exc()}")
