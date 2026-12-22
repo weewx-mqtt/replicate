@@ -46,16 +46,6 @@ if getattr(weewx_common, 'WEEWX_COMMON_API', (0, 0)) < (1, 2):
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
 VERSION = "1.3.0-rc04a"
-
-def check_column_exists(cursor, table_name, column_name):
-    """Check if a column exists in the specified table."""
-    try:
-        cursor.execute(f"PRAGMA table_info({table_name})")
-        columns = [column[1] for column in cursor.fetchall()]
-        if column_name not in columns:
-            raise ValueError(f"Missing required column '{column_name}' in table '{table_name}'.")
-    except Exception as e:
-        raise ValueError(f"Error checking column '{column_name}' in table '{table_name}': {e}")
 DRIVER_NAME = 'MQTTRequester'
 DRIVER_VERSION = VERSION
 REQUEST_TOPIC = 'replicate/request'
@@ -853,22 +843,6 @@ class MQTTResponderThread(threading.Thread):
                           f'qos {self.config.publish_qos} '
                           f'properties {data["properties"]} '
                           f'end_timestamp {end_timestamp} limit {limit} chunk {summary.chunk_size}')
-
-        # Check that required columns exist in the database tables before processing records
-        # This prevents silent data loss when columns are missing during backfill operations
-        dbmanager = self.data_bindings[data['data_binding']]['dbmanager']
-        try:
-            # Check for required fields that should exist in WeeWX archive records
-            # The check is done here to prevent silent data loss during backfill operations
-            if hasattr(dbmanager, 'db') and hasattr(dbmanager.db, 'cursor'):
-                cursor = dbmanager.db.cursor()
-                # Check if the main table exists and has required columns
-                # This check prevents silent data loss when missing columns cause records to be dropped
-                check_column_exists(cursor, dbmanager.table_name, 'dateTime')
-                check_column_exists(cursor, dbmanager.table_name, 'usUnits')
-        except Exception as e:
-            self.logger.error(None, f"Database column check failed: {e}")
-            raise
 
         records = iter(self.data_bindings[data['data_binding']]['dbmanager']
                        .genBatchRecords(data['start_timestamp'], end_timestamp))
