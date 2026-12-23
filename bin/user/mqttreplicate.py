@@ -1455,8 +1455,10 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
             
             # Check that all fields in the record exist in database table schema
             record_fields = set(record.keys())
-            if record_fields:  # Only check if there are fields to validate                
-                self._check_all_fields_match_schema(dbmanager_for_binding, data_binding, record_fields)
+            # ToDo: This check is good when backfilling, but there are fields in the archive record that we do not want in the DB
+            # A couple options (1) option to not perform check (2) list of fields to not store
+            #if record_fields:  # Only check if there are fields to validate                
+            #    self._check_all_fields_match_schema(dbmanager_for_binding, data_binding, record_fields)
             
             # Execute the actual write operation - this should not be wrapped in a try/except
             # that would interfere with normal operation, as it's expected to work for valid records
