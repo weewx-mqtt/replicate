@@ -20,18 +20,18 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
         """ Test that the schema validation method raises ValueError for missing fields. """
         # Create a mock database manager
         db_manager = MagicMock()
-        
+
         # Configure the mock to return proper PRAGMA table_info response
         mock_cursor = MagicMock()
         mock_cursor.fetchall.return_value = [
             ('dateTime', 'INTEGER', 1, None, None, 1),
             ('usUnits', 'INTEGER', 1, None, None, 0)
         ]
-        
+
         mock_db = MagicMock()
         mock_db.cursor.return_value = mock_cursor
         db_manager.db = mock_db
-        
+
         # Create a requester instance
         with patch('user.mqttreplicate.threading'):
             with patch('user.mqttreplicate.paho.mqtt'):
@@ -42,15 +42,15 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
                             requester.logger = MagicMock()
-                            
+
                             # Test missing fields - should raise ValueError
                             with self.assertRaises(ValueError) as context:
                                 requester._check_all_fields_match_schema(
-                                    db_manager, 
-                                    'archive', 
+                                    db_manager,
+                                    'archive',
                                     {'dateTime', 'usUnits', 'dewpt'}  # dewpt is not in schema
                                 )
-                            
+
                             # Check that the error message contains expected content
                             error_message = str(context.exception)
                             self.assertIn("Field(s)", error_message)
@@ -61,18 +61,18 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
         """ Test that the schema validation method handles multiple missing fields. """
         # Create a mock database manager
         db_manager = MagicMock()
-        
+
         # Configure the mock to return proper PRAGMA table_info response
         mock_cursor = MagicMock()
         mock_cursor.fetchall.return_value = [
             ('dateTime', 'INTEGER', 1, None, None, 1),
             ('usUnits', 'INTEGER', 1, None, None, 0)
         ]
-        
+
         mock_db = MagicMock()
         mock_db.cursor.return_value = mock_cursor
         db_manager.db = mock_db
-        
+
         # Create a requester instance
         with patch('user.mqttreplicate.threading'):
             with patch('user.mqttreplicate.paho.mqtt'):
@@ -83,15 +83,15 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
                             requester.logger = MagicMock()
-                            
+
                             # Test multiple missing fields - should raise ValueError
                             with self.assertRaises(ValueError) as context:
                                 requester._check_all_fields_match_schema(
-                                    db_manager, 
-                                    'archive', 
+                                    db_manager,
+                                    'archive',
                                     {'dateTime', 'usUnits', 'dewpt', 'windChill'}  # Both missing
                                 )
-                            
+
                             # Check that the error message contains expected content
                             error_message = str(context.exception)
                             self.assertIn("Field(s)", error_message)
@@ -103,18 +103,18 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
         """ Test that error messages are properly formatted. """
         # Create a mock database manager
         db_manager = MagicMock()
-        
+
         # Configure the mock to return proper PRAGMA table_info response
         mock_cursor = MagicMock()
         mock_cursor.fetchall.return_value = [
             ('dateTime', 'INTEGER', 1, None, None, 1),
             ('usUnits', 'INTEGER', 1, None, None, 0)
         ]
-        
+
         mock_db = MagicMock()
         mock_db.cursor.return_value = mock_cursor
         db_manager.db = mock_db
-        
+
         # Create a requester instance
         with patch('user.mqttreplicate.threading'):
             with patch('user.mqttreplicate.paho.mqtt'):
@@ -125,17 +125,17 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
                             requester.logger = MagicMock()
-                            
+
                             # Test error message formatting
                             with self.assertRaises(ValueError) as context:
                                 requester._check_all_fields_match_schema(
-                                    db_manager, 
-                                    'archive', 
+                                    db_manager,
+                                    'archive',
                                     {'dewpt'}
                                 )
-                            
+
                             error_message = str(context.exception)
-                            
+
                             # Check that all expected elements are in the error message
                             self.assertIn("Field(s)", error_message)
                             self.assertIn("dewpt", error_message)
