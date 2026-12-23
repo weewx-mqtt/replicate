@@ -41,6 +41,7 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             # Create a simple instance of MQTTRequester
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
+                            requester.logger = MagicMock()
                             
                             # Test missing fields - should raise ValueError
                             with self.assertRaises(ValueError) as context:
@@ -52,8 +53,9 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             
                             # Check that the error message contains expected content
                             error_message = str(context.exception)
+                            self.assertIn("Field(s)", error_message)
                             self.assertIn("dewpt", error_message)
-                            self.assertIn("silent data loss", error_message)
+                            self.assertIn("in 'archive'", error_message)
 
     def test_check_all_fields_match_schema_multiple_missing_fields(self):
         """ Test that the schema validation method handles multiple missing fields. """
@@ -80,6 +82,7 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             # Create a simple instance of MQTTRequester
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
+                            requester.logger = MagicMock()
                             
                             # Test multiple missing fields - should raise ValueError
                             with self.assertRaises(ValueError) as context:
@@ -91,9 +94,10 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             
                             # Check that the error message contains expected content
                             error_message = str(context.exception)
+                            self.assertIn("Field(s)", error_message)
                             self.assertIn("dewpt", error_message)
                             self.assertIn("windChill", error_message)
-                            self.assertIn("silent data loss", error_message)
+                            self.assertIn("in 'archive'", error_message)
 
     def test_schema_validation_error_message_format(self):
         """ Test that error messages are properly formatted. """
@@ -120,6 +124,7 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             # Create a simple instance of MQTTRequester
                             requester = user.mqttreplicate.MQTTRequester.__new__(user.mqttreplicate.MQTTRequester)
                             requester._schema_cache = {}  # Initialize the schema cache
+                            requester.logger = MagicMock()
                             
                             # Test error message formatting
                             with self.assertRaises(ValueError) as context:
@@ -134,8 +139,7 @@ class TestMQTTRequesterSchemaValidation(unittest.TestCase):
                             # Check that all expected elements are in the error message
                             self.assertIn("Field(s)", error_message)
                             self.assertIn("dewpt", error_message)
-                            self.assertIn("silent data loss", error_message)
-                            self.assertIn("database table 'archive'", error_message)
+                            self.assertIn("in 'archive'", error_message)
 
 
 if __name__ == '__main__':
