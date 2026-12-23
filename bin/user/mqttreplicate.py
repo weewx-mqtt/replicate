@@ -93,20 +93,6 @@ def _to_int_option(value, default):
         value = default
     return to_int(value)
 
-def _username_only_authentication(section, side):
-    ''' Validate username-only credentials, returning whether they are enabled. '''
-    try:
-        enabled = to_bool(section.get('send_username_without_password', False))
-    except ValueError as exception:
-        raise ValueError(f"Invalid 'send_username_without_password' option for [[{side}]]; "
-                         "expected a boolean.") from exception
-    if enabled:
-        try:
-            mqttcommon.validate_username_only(section.get('username'), section.get('password'))
-        except ValueError as exception:
-            raise ValueError(f"Invalid credentials for [[{side}]]: {exception}") from exception
-    return enabled
-
 def _field_list(binding, option):
     ''' A comma separated field name option as a list, without blanks. '''
     value = binding.get(option)
@@ -366,9 +352,9 @@ class MQTTClient():  # (paho callback adapter) pylint: disable=too-many-instance
 
     # The wrappers of the  client methods are next
 
-    def set_credentials(self, username, password, username_only=False):
+    def set_credentials(self, username, password):
         ''' Set the credentials used to authenticate with the broker. '''
-        mqttcommon.apply_credentials(self.client, username, password, username_only=username_only)
+        mqttcommon.apply_credentials(self.client, username, password)
 
     def set_tls(self, tls_dict):
         ''' Configure TLS when the section is present and enabled. '''
@@ -444,7 +430,6 @@ class MQTTResponderConfig:
     keepalive: int = None
     username: str = None
     password: str = None
-    send_username_without_password: bool = False
     tls: dict = None
     subscribe_qos: int = None
     publish_qos: int = None
@@ -466,7 +451,7 @@ def parse_responder_config(config_dict, logger):
                                    enabled=False,
                                    wait_for_thread_shutdown=wait_for_thread_shutdown)
 
-    username_only = _username_only_authentication(service_dict, 'Responder')
+    username_only = bool(service_dict.get('username')) and not service_dict.get('password')
     exclude_keys = ['password']
     if username_only:
         exclude_keys.append('username')
@@ -505,8 +490,7 @@ def parse_responder_config(config_dict, logger):
         port=to_int(service_dict.get('port', 1883)),
         keepalive=to_int(service_dict.get('keepalive', 60)),
         username=service_dict.get('username') or None,
-        password=None if username_only else service_dict.get('password') or None,
-        send_username_without_password=username_only,
+        password=service_dict.get('password') or None,
         tls=service_dict.get(TLS_SECTION),
         subscribe_qos=to_int(service_dict.get('subscribe_qos', 1)),
         publish_qos=to_int(service_dict.get('publish_qos', 1)),
@@ -559,9 +543,7 @@ class MQTTResponder(weewx.engine.StdService):
         self.bind(weewx.NEW_ARCHIVE_RECORD, self.new_archive_record)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
-        self.mqtt_client.set_credentials(
-            self.config.username, self.config.password,
-            username_only=self.config.send_username_without_password)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
         self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
@@ -1116,7 +1098,6 @@ class MQTTRequesterConfig:
     keepalive: int = None
     username: str = None
     password: str = None
-    send_username_without_password: bool = False
     tls: dict = None
     log_mqtt: bool = None
     wait_for_thread_shutdown: int = None
@@ -1126,7 +1107,7 @@ def parse_requester_config(config_dict, logger):
     client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     stn_dict = config_dict['MQTTReplicate']['Requester']
-    username_only = _username_only_authentication(stn_dict, 'Requester')
+    username_only = bool(stn_dict.get('username')) and not stn_dict.get('password')
     exclude_keys = ['password']
     if username_only:
         exclude_keys.append('username')
@@ -1163,8 +1144,7 @@ def parse_requester_config(config_dict, logger):
         port=to_int(stn_dict.get('port', 1883)),
         keepalive=to_int(stn_dict.get('keepalive', 60)),
         username=stn_dict.get('username') or None,
-        password=None if username_only else stn_dict.get('password') or None,
-        send_username_without_password=username_only,
+        password=stn_dict.get('password') or None,
         tls=stn_dict.get(TLS_SECTION),
         log_mqtt=to_bool(stn_dict.get('log_mqtt', False)),
         wait_for_thread_shutdown=wait_for_thread_shutdown,
@@ -1195,9 +1175,7 @@ class MQTTRequester(weewx.drivers.AbstractDevice):
         self._build_data_bindings(config_dict)
 
         self.mqtt_client = MQTTClient(self.logger, self.client_id, None)
-        self.mqtt_client.set_credentials(
-            self.config.username, self.config.password,
-            username_only=self.config.send_username_without_password)
+        self.mqtt_client.set_credentials(self.config.username, self.config.password)
         self.mqtt_client.set_tls(self.config.tls)
         self.mqtt_client.on_connect = self._on_connect
         if self.config.log_mqtt:
@@ -1980,20 +1958,18 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         keepalive = 60
 
+        # Supported authentication depends on the broker:
+        # - Leave username and password unset for anonymous access.
+        # - Set only username for username-only authentication (i.e. API key).
+        # - Set both username and password for username/password authentication.
+        #
         # The username for broker authentication.
-        # Set both username and password, or neither, unless send_username_without_password is true.
         # Default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither, unless send_username_without_password is true.
         # Default is unset.
         password =
-
-        # Send the username without a password.
-        # Requires a non-empty username and an unset or empty password.
-        # Default is false.
-        send_username_without_password = false
 
         # Controls the MQTT logging.
         # Default is false.
@@ -2132,20 +2108,18 @@ CONFIG_SPEC_TEXT = """ \
         # Default is 60.
         keepalive = 60
 
+        # Supported authentication depends on the broker:
+        # - Leave username and password unset for anonymous access.
+        # - Set only username for username-only authentication (i.e. API key).
+        # - Set both username and password for username/password authentication.
+        #
         # The username for broker authentication.
-        # Set both username and password, or neither, unless send_username_without_password is true.
         # Default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither, unless send_username_without_password is true.
         # Default is unset.
         password =
-
-        # Send the username without a password.
-        # Requires a non-empty username and an unset or empty password.
-        # Default is false.
-        send_username_without_password = false
 
         # Controls the MQTT logging.
         # Default is false.
@@ -2261,18 +2235,11 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
             self._validate_cross_side(requester, responder, config_dict)
 
     def _validate_credentials(self, side, section):
-        """ Report a lone username or password; the client applies them as a pair. """
-        try:
-            username_only = _username_only_authentication(section, side)
-        except ValueError as exception:
-            self._error_msgs.append(str(exception))
-            return
-        if username_only:
-            return
+        """ Report a password without a username. """
         username = section.get('username') or None
         password = section.get('password') or None
-        if (username is None) != (password is None):
-            self._error_msgs.append(f"The [[{side}]] section must set both 'username' and 'password', or neither.")
+        if username is None and password is not None:
+            self._error_msgs.append(f"The [[{side}]] section must set 'username' when 'password' is set.")
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """

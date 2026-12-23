@@ -30,26 +30,38 @@ The default is 60.
 
 ### username
 
-The username for broker authentication.
-Set both `username` and `password`, or neither, unless `send_username_without_password` is enabled.
-The default is unset; leave both unset when the broker allows anonymous access.
+The username for broker authentication. The default is unset.
+Depending on the broker, configure one of these authentication modes:
+
+- Leave both `username` and `password` unset for an anonymous connection attempt.
+- Set `username` and leave `password` unset or empty to send only the username,
+  for example when the username is an API key.
+- Set both `username` and `password` to send both credentials.
+
+For example, to send an API key as the username:
+
+```ini
+[MQTTReplicate]
+    [[Requester]]
+        username = YOUR_API_KEY
+        password =
+```
+
+When a username is sent without a password, it is removed from the debug configuration log.
+Use TLS when the username is a secret and protect the configuration file and other logs as well.
+
+Previously, configuring a username without a password caused an anonymous connection attempt,
+now the username is sent. The broker decides whether to accept the connection.
 
 ### password
 
 The password for broker authentication.
-Set both `username` and `password`, or neither, unless `send_username_without_password` is enabled.
-The default is unset.
+The default is unset. An empty value is treated as unset; the literal text `None` is a password.
 Quote the value if it contains a `#` or `;`.
 The password is removed from the debug configuration log.
 
-### send_username_without_password
-
-Send the username without a password.
-It requires a non-empty `username` and an unset or empty `password`. A non-empty password,
-including the literal text `None`, is an error.
-The default value is `false`.
-When enabled, the username is removed from the debug configuration log; the log identifies the
-authentication mode without printing the username.
+The configurator reports a password without a username as an error. At runtime, this configuration
+does not set credentials and attempts an anonymous connection.
 
 ### log_mqtt
 

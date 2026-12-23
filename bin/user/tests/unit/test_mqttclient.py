@@ -74,22 +74,17 @@ class TestMQTTClient(unittest.TestCase):
         callback.assert_called_once_with('userdata', 'level', 'message')
 
     def test_credentials_are_applied_to_the_client(self):
-        SUT, _, _ = self._make_client()
+        for username, password in (('username', 'password'), ('username', None),
+                                   (None, None), (None, 'password')):
+            with self.subTest(username=username, password=password):
+                SUT, _, _ = self._make_client()
 
-        with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
-            SUT.set_credentials('username', 'password')
+                SUT.set_credentials(username, password)
 
-            mock_apply_credentials.assert_called_once_with(
-                SUT.client, 'username', 'password', username_only=False)
-
-    def test_username_only_credentials_are_applied_to_the_client(self):
-        SUT, _, _ = self._make_client()
-
-        with mock.patch('user.mqttreplicate.mqttcommon.apply_credentials') as mock_apply_credentials:
-            SUT.set_credentials('username', None, username_only=True)
-
-            mock_apply_credentials.assert_called_once_with(
-                SUT.client, 'username', None, username_only=True)
+                if username is None:
+                    SUT.client.username_pw_set.assert_not_called()
+                else:
+                    SUT.client.username_pw_set.assert_called_once_with(username, password)
 
     def test_tls_is_configured_when_enabled(self):
         SUT, _, _ = self._make_client()

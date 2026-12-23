@@ -72,7 +72,7 @@ class TestMQTTResponder(unittest.TestCase):
             # The responder connects without authentication unless configured.
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
-            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None, username_only=False)
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, None)
             self.assertIsNone(SUT.config.tls)
             SUT.mqtt_client.set_tls.assert_called_once_with(None)
             # The thread_error event must be shared with the threads,
@@ -118,46 +118,44 @@ class TestMQTTResponder(unittest.TestCase):
             self.assertEqual(SUT.config.username, 'mqtt-user')
             self.assertEqual(SUT.config.password, 'mqtt-secret')
             SUT.mqtt_client.set_credentials.assert_called_once_with(
-                'mqtt-user', 'mqtt-secret', username_only=False)
+                'mqtt-user', 'mqtt-secret')
             self.assertIn('mqtt-user', repr(mocks.logger.return_value.debug.call_args_list))
 
     def test_init_with_username_only_authentication(self):
-        mock_engine = mock.Mock()
-        config, _, _ = create_responder_service_config(section_overrides={
-            'username': 'secret-username',
-            'password': '',
-            'send_username_without_password': 'true',
-        })
+        for password in (None, ''):
+            with self.subTest(password=password):
+                overrides = {'username': 'secret-username'}
+                if password is not None:
+                    overrides['password'] = password
+                config, _, _ = create_responder_service_config(section_overrides=overrides)
 
-        with patched_responder_service() as mocks:
-            SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
+                with patched_responder_service() as mocks:
+                    SUT = user.mqttreplicate.MQTTResponder(mock.Mock(), config)
 
-            self.assertEqual(SUT.config.username, 'secret-username')
-            self.assertIsNone(SUT.config.password)
-            self.assertTrue(SUT.config.send_username_without_password)
-            SUT.mqtt_client.set_credentials.assert_called_once_with(
-                'secret-username', None, username_only=True)
-            logged = repr(mocks.logger.return_value.debug.call_args_list +
-                          mocks.logger.return_value.info.call_args_list)
-            self.assertNotIn('secret-username', logged)
-            mocks.logger.return_value.info.assert_any_call(
-                None, 'MQTT authentication: username without a password (username hidden).')
+                    self.assertEqual(SUT.config.username, 'secret-username')
+                    self.assertIsNone(SUT.config.password)
+                    SUT.mqtt_client.set_credentials.assert_called_once_with('secret-username', None)
+                    logged = repr(mocks.logger.return_value.debug.call_args_list +
+                                  mocks.logger.return_value.info.call_args_list)
+                    self.assertNotIn('secret-username', logged)
+                    mocks.logger.return_value.info.assert_any_call(
+                        None, 'MQTT authentication: username without a password (username hidden).')
 
-    def test_invalid_username_only_credentials_stop_before_client_creation(self):
-        mock_engine = mock.Mock()
-        config, _, _ = create_responder_service_config(section_overrides={
-            'username': 'secret-username',
-            'password': 'secret-password',
-            'send_username_without_password': 'true',
-        })
+    def test_password_without_username_is_passed_to_client(self):
+        config, _, _ = create_responder_service_config(section_overrides={'password': 'secret-password'})
 
-        with patched_responder_service() as mocks:
-            with self.assertRaisesRegex(ValueError, 'cannot use a password') as error:
-                user.mqttreplicate.MQTTResponder(mock_engine, config)
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock.Mock(), config)
 
-            self.assertNotIn('secret-username', str(error.exception))
-            self.assertNotIn('secret-password', str(error.exception))
-            mocks.mqtt_client.assert_not_called()
+            SUT.mqtt_client.set_credentials.assert_called_once_with(None, 'secret-password')
+
+    def test_literal_none_remains_a_password(self):
+        config, _, _ = create_responder_service_config(section_overrides={'username': 'user', 'password': 'None'})
+
+        with patched_responder_service():
+            SUT = user.mqttreplicate.MQTTResponder(mock.Mock(), config)
+
+            SUT.mqtt_client.set_credentials.assert_called_once_with('user', 'None')
 
     def test_blank_credentials_are_unset(self):
         mock_engine = mock.Mock()

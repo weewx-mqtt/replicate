@@ -387,115 +387,37 @@ class TestValidateSemantics(ValidationHelpers):
 
 
 class TestValidateCredentials(ValidationHelpers):
-    """ The username/password pairing check. """
+    """ The authentication settings for both sides. """
 
-    def test_a_lone_requester_username_is_an_error(self):
-        return_code, out, _ = self._config(
-            requester={'username': 'user', 'weather': self._main()},
-            responder={'enable': 'false'})
+    def _validate_side(self, side, credentials):
+        requester = {'weather': self._main()}
+        responder = {'enable': 'true', 'weather': {'wx_binding': {'type': 'main'}}}
+        section = requester if side == 'Requester' else responder
+        section.update(credentials)
+        return self._config(requester=requester, responder=responder)
 
-        self.assertEqual(return_code, 1)
-        self.assertIn("The [[Requester]] section must set both 'username' and 'password', or neither.", out)
+    def test_supported_credentials_are_valid(self):
+        cases = ({}, {'username': '', 'password': ''}, {'username': 'api-key'},
+                 {'username': 'api-key', 'password': ''},
+                 {'username': 'user', 'password': 'secret'})
+        for side in ('Requester', 'Responder'):
+            for credentials in cases:
+                with self.subTest(side=side, credentials=credentials):
+                    return_code, out, err = self._validate_side(side, credentials)
 
-    def test_a_lone_requester_password_is_an_error(self):
-        return_code, out, _ = self._config(
-            requester={'password': 'secret', 'weather': self._main()},
-            responder={'enable': 'false'})
+                    self.assertEqual(return_code, 0)
+                    self.assertEqual(out, '')
+                    self.assertEqual(err, '')
 
-        self.assertEqual(return_code, 1)
-        self.assertIn("The [[Requester]] section must set both 'username' and 'password', or neither.", out)
+    def test_password_without_username_is_an_error(self):
+        for side in ('Requester', 'Responder'):
+            for credentials in ({'password': 'secret'}, {'username': '', 'password': 'secret'}):
+                with self.subTest(side=side, credentials=credentials):
+                    return_code, out, _ = self._validate_side(side, credentials)
 
-    def test_requester_credentials_form_a_valid_pair(self):
-        return_code, out, err = self._config(
-            requester={'username': 'user', 'password': 'secret', 'weather': self._main()},
-            responder={'enable': 'false'})
-
-        self.assertEqual(return_code, 0)
-        self.assertEqual(out, '')
-        self.assertEqual(err, '')
-
-    def test_blank_requester_credentials_are_valid(self):
-        return_code, out, err = self._config(
-            requester={'username': '', 'password': '', 'weather': self._main()},
-            responder={'enable': 'false'})
-
-        self.assertEqual(return_code, 0)
-        self.assertEqual(out, '')
-        self.assertEqual(err, '')
-
-    def test_a_lone_responder_username_is_an_error(self):
-        return_code, out, _ = self._config(
-            requester={'weather': self._main()},
-            responder={'enable': 'true', 'username': 'user', 'weather': {'wx_binding': {'type': 'main'}}})
-
-        self.assertEqual(return_code, 1)
-        self.assertIn("The [[Responder]] section must set both 'username' and 'password', or neither.", out)
-
-    def test_requester_username_only_authentication_is_valid(self):
-        return_code, out, err = self._config(
-            requester={
-                'username': 'user',
-                'password': '',
-                'send_username_without_password': 'true',
-                'weather': self._main(),
-            },
-            responder={'enable': 'false'})
-
-        self.assertEqual(return_code, 0)
-        self.assertEqual(out, '')
-        self.assertEqual(err, '')
-
-    def test_responder_username_only_authentication_is_valid(self):
-        return_code, out, err = self._config(
-            requester={'weather': self._main()},
-            responder={
-                'enable': 'true',
-                'username': 'user',
-                'send_username_without_password': 'true',
-                'weather': {'wx_binding': {'type': 'main'}},
-            })
-
-        self.assertEqual(return_code, 0)
-        self.assertEqual(out, '')
-        self.assertEqual(err, '')
-
-    def test_username_only_requires_a_nonempty_requester_username(self):
-        return_code, out, _ = self._config(
-            requester={
-                'send_username_without_password': 'true',
-                'weather': self._main(),
-            },
-            responder={'enable': 'false'})
-
-        self.assertEqual(return_code, 1)
-        self.assertIn('Username-only authentication requires a non-empty username.', out)
-
-    def test_username_only_rejects_a_responder_password_without_echoing_it(self):
-        return_code, out, _ = self._config(
-            requester={'weather': self._main()},
-            responder={
-                'enable': 'true',
-                'username': 'api-key',
-                'password': 'secret-password',
-                'send_username_without_password': 'true',
-                'weather': {'wx_binding': {'type': 'main'}},
-            })
-
-        self.assertEqual(return_code, 1)
-        self.assertIn('Username-only authentication cannot use a password.', out)
-        self.assertNotIn('secret-password', out)
-
-    def test_username_only_rejects_an_invalid_flag(self):
-        return_code, out, _ = self._config(
-            requester={
-                'username': 'user',
-                'send_username_without_password': 'maybe',
-                'weather': self._main(),
-            },
-            responder={'enable': 'false'})
-
-        self.assertEqual(return_code, 1)
-        self.assertIn("Invalid 'send_username_without_password' option for [[Requester]]", out)
+                    self.assertEqual(return_code, 1)
+                    self.assertIn(f"The [[{side}]] section must set 'username' when 'password' is set.", out)
+                    self.assertNotIn('secret', out)
 
 
 class TestValidateCrossSide(ValidationHelpers):

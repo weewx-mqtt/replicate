@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Requester and Responder now send a configured username without a password, previously they
+  attempted an anonymous connection instead.
 - The MQTT connection runs on paho's network loop, retrying broker connectivity automatically.
   Responses are parsed on the WeeWX driver thread, and catchup publishing is paced in batches
   (`batch_size`, `batch_sleep`) with a bounded in-flight window (`inflight_limit`) and drained at
@@ -57,9 +59,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - TLS support with a `[[[tls]]]` subsection (`enable`, `ca_certs`, `certfile`, `certs_required`,
   `ciphers`, `keyfile`, `tls_version`); `tls` is a reserved instance name, and the two sides can
   configure TLS independently.
-- Broker authentication with `username` and `password`; set both or neither. Requester and Responder
-  can also opt into `send_username_without_password` (default `false`), which requires a non-empty
-  username and an unset or empty password and hides the username in logs.
+- Broker authentication supports anonymous connections, username and password, or a username alone
+  when the password is unset or empty. Requester and Responder hide a username sent without a
+  password in their configuration logs.
 - The install template documents the responder batching options and notes that the requester is
   enabled by the station type.
 - A requester binding can replicate a subset of the responder's archive fields and rename them

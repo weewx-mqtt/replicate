@@ -83,11 +83,13 @@ class TestInstallConfig(unittest.TestCase):
         self.assertNotIn('max_responder_threads', self.config['MQTTReplicate']['Responder'].scalars)
 
     def test_both_sections_have_the_credentials_options(self):
-        for side in ('Requester', 'Responder'):
-            for option in ('username', 'password', 'send_username_without_password'):
-                self.assertIn(option, self.config['MQTTReplicate'][side].scalars)
-            self.assertEqual(
-                self.config['MQTTReplicate'][side]['send_username_without_password'], 'false')
+        for config in (self.config, self.spec):
+            for side in ('Requester', 'Responder'):
+                with self.subTest(side=side, source='template' if config is self.config else 'spec'):
+                    section = config['MQTTReplicate'][side]
+                    self.assertEqual(section['username'], '')
+                    self.assertEqual(section['password'], '')
+                    self.assertNotIn('send_username_without_password', section)
 
     def test_both_sections_have_the_tls_options(self):
         for side in ('Requester', 'Responder'):
