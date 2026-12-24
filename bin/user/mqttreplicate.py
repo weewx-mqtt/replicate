@@ -4,14 +4,12 @@
 #    See the file LICENSE.txt for your full rights.
 #
 ''' Replicate WeeWX dstabases using MQTT request/response functionality.'''
-import argparse
 import dataclasses
 import datetime
 import json
 import os
 import queue
 import random
-import sys
 import threading
 import time
 import traceback
@@ -21,9 +19,7 @@ import paho
 import paho.mqtt
 import paho.mqtt.client
 
-import weecfg
 import weeutil
-import weeutil.logger
 import weewx
 import weewx.drivers
 import weewx.engine
@@ -2409,80 +2405,3 @@ class Configurator(weewx_common.Configurator):
         self.config_dict.filename = self.config_output_path
         self.config_dict.write()
         return 0
-
-
-def add_request_parser(parser):
-    ''' Add the requester parser. '''
-    description = '''
-'''
-    subparser = parser.add_parser('request',
-                                  description=description,
-                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-
-    subparser.add_argument("--conf",
-                           required=True,
-                           help="The WeeWX configuration file. Typically weewx.conf.")
-    subparser.add_argument('--timestamp',
-                           type=int,
-                           help='The timestamp to replicate from.')
-
-    return subparser
-
-
-def build_parser():
-    """ The command line parser. """
-    arg_parser = argparse.ArgumentParser()
-    arg_parser.add_argument('--version',
-                            action='version',
-                            version=f"mqttreplicate version is {VERSION}")
-
-    subparsers = arg_parser.add_subparsers(dest='command')
-    add_request_parser(subparsers)
-    return arg_parser
-
-
-def _read_config(options):
-    """ Read the WeeWX configuration and reduce the engine to its service list. """
-    _config_path, config_dict = weecfg.read_config(options.conf)
-    weewx.debug = 1
-    weeutil.logger.setup('weewx', config_dict)
-
-    del config_dict['Engine']
-    config_dict['Engine'] = {}
-    config_dict['Engine']['Services'] = {}
-    return config_dict
-
-
-def _run_request(config_dict):
-    """ Run the requester once through its loop packets. """
-    config_dict['MQTTReplicate']['Requester']['command_line'] = True
-    engine = weewx.engine.DummyEngine(config_dict)
-    mqtt_requester = MQTTRequester(config_dict, engine)
-    try:
-        for _packet in mqtt_requester.genLoopPackets():
-            pass
-    except (KeyboardInterrupt, Exception):  # pylint: disable=broad-exception-caught
-        mqtt_requester.closePort()
-    print('done')
-
-
-def run(options):
-    """ Run the selected command, returning the exit code. """
-    if options.command != 'request':
-        # No command still gets the usage text, without loading the configuration.
-        build_parser().print_help()
-        return 0
-
-    config_dict = _read_config(options)
-    _run_request(config_dict)
-    print("done")
-    return 0
-
-
-def main(argv=None):
-    """ The command line entry point. """
-    return run(build_parser().parse_args(argv))
-
-
-if __name__ == '__main__':  # pragma: no cover
-    sys.exit(main())
