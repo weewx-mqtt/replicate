@@ -435,387 +435,392 @@ def find_gaps(timestamps, interval, tolerance=0):
         previous = timestamp
 
 
-if __name__ == '__main__':
-    typical_install_locations = {
-        'pip': {
-            'weewx_root': '~/weewx-data/',
-            'user_root': '~/weewx-data/bin/user/',
-            'bin_root': None,
-            'config_file': '~/weewx-data/weewx.conf',
-        },
-        'package': {
-            'weewx_root': '/etc/weewx/',
-            'user_root': '/etc/weewx/bin/user/',
-            'bin_root': '/usr/share/weewx/',
-            'config_file': '/etc/weewx/weewx.conf',
-        },
-        'git': {
-            'weewx_root': '~/weewx-data/',
-            'user_root': '~/weewx-data/bin/user/',
-            'bin_root': '~/weewx/src',
-            'config_file': '~/weewx-data/weewx.conf',
-        },
+typical_install_locations = {
+    'pip': {
+        'weewx_root': '~/weewx-data/',
+        'user_root': '~/weewx-data/bin/user/',
+        'bin_root': None,
+        'config_file': '~/weewx-data/weewx.conf',
+    },
+    'package': {
+        'weewx_root': '/etc/weewx/',
+        'user_root': '/etc/weewx/bin/user/',
+        'bin_root': '/usr/share/weewx/',
+        'config_file': '/etc/weewx/weewx.conf',
+    },
+    'git': {
+        'weewx_root': '~/weewx-data/',
+        'user_root': '~/weewx-data/bin/user/',
+        'bin_root': '~/weewx/src',
+        'config_file': '~/weewx-data/weewx.conf',
+    },
+}
+
+def common_options(parser):
+    ''' Setup parsing for options that are common between the requester and responder. '''
+    parser.add_argument("--install-type", choices=["pip", "package", "git"],
+                        help="The type of install used.",
+                        default="package")
+    parser.add_argument("--debug", choices=["on", "off"], default="on",
+                        help="Turn WeeWX debug on/off.",)
+
+    parser.add_argument("--weewx-root",
+                        help="The WeeWX root directory.",)
+    parser.add_argument("--user-root",
+                        help="The user directory.",)
+    parser.add_argument("--bin-root",
+                        help="The location of the WeeWX executables.",)
+    parser.add_argument("--config-file",
+                        help="The WeeWX configuration.",)
+
+def requester_options(parser):
+    ''' Setup parser when running as the requester. '''
+    subparser = parser.add_parser('requester',
+                                  description='Run MQTTReplicate as a requester in standalone mode.',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser)
+
+    subparser.add_argument('--archive-delay', type=int, default=30,
+                           help='The simulated archive delay in seconds.')
+
+    subparser.add_argument('--end-timestamp', type=int,
+                           help='Only request records up to this epoch timestamp.')
+    subparser.add_argument('--limit', type=int,
+                           help='The maximum number of records to request.')
+    subparser.add_argument('--chunk', type=int,
+                           help='Ask for a progress message every N records.')
+    subparser.add_argument('--metadata-timestamps', action='store_true',
+                           help='Ask for every record timestamp in the progress messages.')
+
+    return subparser
+
+def fix_options(parser):
+    ''' Setup parser when filling the gaps in the replicated databases. '''
+    subparser = parser.add_parser('fix',
+                                  description='Fill the gaps in the replicated databases.',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser)
+
+    subparser.add_argument('--binding',
+                           help="Only fix this instance/binding, for example weather/wx_binding.")
+    subparser.add_argument('--interval', type=int,
+                           help='The archive interval in seconds. Defaults to archive_interval.')
+    subparser.add_argument('--tolerance', type=int, default=0,
+                           help='Seconds an interval may be stretched without being a gap.')
+    subparser.add_argument('--max-gaps', type=int, default=10,
+                           help='The number of gaps to report for each binding.')
+    subparser.add_argument('--start', type=parse_start,
+                           help='Only consider gaps at or after this local date/time '
+                                '(YYYY-MM-DD [HH:MM[:SS]]).')
+    subparser.add_argument('--dry-run', action='store_true',
+                           help='Report the requests without making them.')
+
+    return subparser
+
+def backfill_options(parser):
+    ''' Setup parser when completing the replicated databases. '''
+    subparser = parser.add_parser('backfill',
+                                  description='Complete the replicated databases from their newest record.',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser)
+
+    subparser.add_argument('--binding',
+                           help="Only backfill this instance/binding, for example weather/wx_binding.")
+    subparser.add_argument('--end-timestamp', type=int,
+                           help='Only request records up to this epoch timestamp.')
+    subparser.add_argument('--limit', type=int,
+                           help='The maximum number of records to request at a time.')
+    subparser.add_argument('--chunk', type=int,
+                           help='Ask for a progress message every N records.')
+    subparser.add_argument('--metadata-timestamps', action='store_true',
+                           help='Ask for every record timestamp in the progress messages.')
+    subparser.add_argument('--dry-run', action='store_true',
+                           help='Report the ranges without requesting them.')
+
+    return subparser
+
+def holes_options(parser):
+    ''' Setup parser when scanning the replicated databases for gaps. '''
+    subparser = parser.add_parser('holes',
+                                  description='Scan the replicated databases for archive gaps.',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser)
+
+    subparser.add_argument('--binding',
+                           help="Only scan this instance/binding, for example weather/wx_binding.")
+    subparser.add_argument('--interval', type=int,
+                           help='The archive interval in seconds. Defaults to archive_interval.')
+    subparser.add_argument('--tolerance', type=int, default=0,
+                           help='Seconds an interval may be stretched without being a gap.')
+    subparser.add_argument('--max-gaps', type=int, default=10,
+                           help='The number of gaps to report for each binding.')
+    subparser.add_argument('--start', type=parse_start,
+                           help='Only consider gaps at or after this local date/time '
+                                '(YYYY-MM-DD [HH:MM[:SS]]).')
+
+    return subparser
+
+def responder_options(parser):
+    ''' Setup parser when running as the responder. '''
+    subparser = parser.add_parser('responder',
+                                  description='Run MQTTReplicate as a responder in standalone mode.',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser)
+
+    return subparser
+
+def process_locations(options):
+    ''' Set the location of WeeWX bits and pieces. '''
+    locations = {
+        'weewx_root': options.weewx_root if options.weewx_root else typical_install_locations[options.install_type]['weewx_root'],
+        'user_root': options.user_root if options.user_root else typical_install_locations[options.install_type]['user_root'],
+        'bin_root': options.bin_root if options.bin_root else typical_install_locations[options.install_type]['bin_root'],
+        'config_file': options.config_file if options.config_file else typical_install_locations[options.install_type]['config_file'],
     }
 
-    def common_options(parser):
-        ''' Setup parsing for options that are common between the requester and responder. '''
-        parser.add_argument("--install-type", choices=["pip", "package", "git"],
-                            help="The type of install used.",
-                            default="package")
-        parser.add_argument("--debug", choices=["on", "off"], default="on",
-                            help="Turn WeeWX debug on/off.",)
+    for key, value in locations.items():
+        locations[key] = value if value is None else str(Path(value).expanduser())
 
-        parser.add_argument("--weewx-root",
-                            help="The WeeWX root directory.",)
-        parser.add_argument("--user-root",
-                            help="The user directory.",)
-        parser.add_argument("--bin-root",
-                            help="The location of the WeeWX executables.",)
-        parser.add_argument("--config-file",
-                            help="The WeeWX configuration.",)
+    if locations['bin_root']:
+        sys.path.append(locations['bin_root'])
 
-    def requester_options(parser):
-        ''' Setup parser when running as the requester. '''
-        subparser = parser.add_parser('requester',
-                                      description='Run MQTTReplicate as a requester in standalone mode.',
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    if locations['user_root']:
+        sys.path.append(str(Path(locations['user_root']).parent))
 
-        common_options(subparser)
+    return locations
 
-        subparser.add_argument('--archive-delay', type=int, default=30,
-                               help='The simulated archive delay in seconds.')
+def setup_config(config_file, debug):
+    ''' Setup the config file. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weecfg
+    import weeutil.logger
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
 
-        subparser.add_argument('--end-timestamp', type=int,
-                               help='Only request records up to this epoch timestamp.')
-        subparser.add_argument('--limit', type=int,
-                               help='The maximum number of records to request.')
-        subparser.add_argument('--chunk', type=int,
-                               help='Ask for a progress message every N records.')
-        subparser.add_argument('--metadata-timestamps', action='store_true',
-                               help='Ask for every record timestamp in the progress messages.')
+    _config_path, config_dict = weecfg.read_config(config_file)
 
-        return subparser
+    config_dict['debug'] = 1 if debug == 'on' else 0
+    weeutil.logger.setup('wee-replicate', config_dict)
 
-    def fix_options(parser):
-        ''' Setup parser when filling the gaps in the replicated databases. '''
-        subparser = parser.add_parser('fix',
-                                      description='Fill the gaps in the replicated databases.',
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    config_dict['Station'] = {
+        'altitude': [0, 'foot'],
+        'latitude': 0.0,
+        'longitude': 0.0,
+    }
 
-        common_options(subparser)
+    config_dict['Engine'] = {}
+    config_dict['Engine']['Services'] = {}
 
-        subparser.add_argument('--binding',
-                               help="Only fix this instance/binding, for example weather/wx_binding.")
-        subparser.add_argument('--interval', type=int,
-                               help='The archive interval in seconds. Defaults to archive_interval.')
-        subparser.add_argument('--tolerance', type=int, default=0,
-                               help='Seconds an interval may be stretched without being a gap.')
-        subparser.add_argument('--max-gaps', type=int, default=10,
-                               help='The number of gaps to report for each binding.')
-        subparser.add_argument('--start', type=parse_start,
-                               help='Only consider gaps at or after this local date/time '
-                                    '(YYYY-MM-DD [HH:MM[:SS]]).')
-        subparser.add_argument('--dry-run', action='store_true',
-                               help='Report the requests without making them.')
+    return config_dict
 
-        return subparser
+def calculate_sleep(archive_interval, archive_delay):
+    ''' Calculate the amount of time to sleep until the start of the next interval. '''
+    current_time = int(time.time() + 0.5)
+    end_period_ts = (int(current_time / archive_interval) + 1) * archive_interval
+    end_delay_ts = end_period_ts + archive_delay
+    return end_delay_ts - current_time
 
-    def backfill_options(parser):
-        ''' Setup parser when completing the replicated databases. '''
-        subparser = parser.add_parser('backfill',
-                                      description='Complete the replicated databases from their newest record.',
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+def run_requester(options, config_dict, engine):  # pylint: disable=too-many-locals
+    ''' Run as a requester in 'standalone mode'. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weeutil
+    import mqttreplicate
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
 
-        common_options(subparser)
+    archive_delay = options.archive_delay
+    stn_dict = config_dict['MQTTReplicate']['Requester']
+    stn_dict.update(catchup_options(options))
+    archive_interval = weeutil.weeutil.to_int(stn_dict.get('archive_interval', 300))
 
-        subparser.add_argument('--binding',
-                               help="Only backfill this instance/binding, for example weather/wx_binding.")
-        subparser.add_argument('--end-timestamp', type=int,
-                               help='Only request records up to this epoch timestamp.')
-        subparser.add_argument('--limit', type=int,
-                               help='The maximum number of records to request at a time.')
-        subparser.add_argument('--chunk', type=int,
-                               help='Ask for a progress message every N records.')
-        subparser.add_argument('--metadata-timestamps', action='store_true',
-                               help='Ask for every record timestamp in the progress messages.')
-        subparser.add_argument('--dry-run', action='store_true',
-                               help='Report the ranges without requesting them.')
+    mqtt_requester = mqttreplicate.MQTTRequester(config_dict, engine)
 
-        return subparser
-
-    def holes_options(parser):
-        ''' Setup parser when scanning the replicated databases for gaps. '''
-        subparser = parser.add_parser('holes',
-                                      description='Scan the replicated databases for archive gaps.',
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-
-        common_options(subparser)
-
-        subparser.add_argument('--binding',
-                               help="Only scan this instance/binding, for example weather/wx_binding.")
-        subparser.add_argument('--interval', type=int,
-                               help='The archive interval in seconds. Defaults to archive_interval.')
-        subparser.add_argument('--tolerance', type=int, default=0,
-                               help='Seconds an interval may be stretched without being a gap.')
-        subparser.add_argument('--max-gaps', type=int, default=10,
-                               help='The number of gaps to report for each binding.')
-        subparser.add_argument('--start', type=parse_start,
-                               help='Only consider gaps at or after this local date/time '
-                                    '(YYYY-MM-DD [HH:MM[:SS]]).')
-
-        return subparser
-
-    def responder_options(parser):
-        ''' Setup parser when running as the responder. '''
-        subparser = parser.add_parser('responder',
-                                      description='Run MQTTReplicate as a responder in standalone mode.',
-                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-
-        common_options(subparser)
-
-        return subparser
-
-    def process_locations(options):
-        ''' Set the location of WeeWX bits and pieces. '''
-        locations = {
-            'weewx_root': options.weewx_root if options.weewx_root else typical_install_locations[options.install_type]['weewx_root'],
-            'user_root': options.user_root if options.user_root else typical_install_locations[options.install_type]['user_root'],
-            'bin_root': options.bin_root if options.bin_root else typical_install_locations[options.install_type]['bin_root'],
-            'config_file': options.config_file if options.config_file else typical_install_locations[options.install_type]['config_file'],
-        }
-
-        for key, value in locations.items():
-            locations[key] = value if value is None else str(Path(value).expanduser())
-
-        if locations['bin_root']:
-            sys.path.append(locations['bin_root'])
-
-        if locations['user_root']:
-            sys.path.append(str(Path(locations['user_root']).parent))
-
-        return locations
-
-    def setup_config(config_file, debug):
-        ''' Setup the config file. '''
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import weecfg
-        import weeutil.logger
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
-
-        _config_path, config_dict = weecfg.read_config(config_file)
-
-        config_dict['debug'] = 1 if debug == 'on' else 0
-        weeutil.logger.setup('wee-replicate', config_dict)
-
-        config_dict['Station'] = {
-            'altitude': [0, 'foot'],
-            'latitude': 0.0,
-            'longitude': 0.0,
-        }
-
-        config_dict['Engine'] = {}
-        config_dict['Engine']['Services'] = {}
-
-        return config_dict
-
-    def calculate_sleep(archive_interval, archive_delay):
-        ''' Calculate the amount of time to sleep until the start of the next interval. '''
-        current_time = int(time.time() + 0.5)
-        end_period_ts = (int(current_time / archive_interval) + 1) * archive_interval
-        end_delay_ts = end_period_ts + archive_delay
-        return end_delay_ts - current_time
-
-    def run_requester(options, config_dict, engine):  # pylint: disable=too-many-locals
-        ''' Run as a requester in 'standalone mode'. '''
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import weeutil
-        import mqttreplicate
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
-
-        archive_delay = options.archive_delay
-        stn_dict = config_dict['MQTTReplicate']['Requester']
-        stn_dict.update(catchup_options(options))
-        archive_interval = weeutil.weeutil.to_int(stn_dict.get('archive_interval', 300))
-
-        mqtt_requester = mqttreplicate.MQTTRequester(config_dict, engine)
-
-        print("Calling genStartupRecords.")
-        record_count = 0
-        prev_datetime = 0
-        start_time = time.time()
-        for record in mqtt_requester.genStartupRecords(None):
-            record_count += 1
-            time_delta = record['dateTime'] - prev_datetime
-            if time_delta != 300:
-                print(f"Unexpected time delta: {time_delta}, record={record_count}, "
-                      f"dateTime={weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
-            prev_datetime = record['dateTime']
-            if record_count % 1000 == 0:
-                print(f"Record {record_count}: "
-                      f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
-
-        run_time = time.time() - start_time
-        print(f"Total record count: {record_count} in {run_time} seconds ({run_time/60} minutes).")
-
-        sleep_amount = calculate_sleep(archive_interval, archive_delay)
-        print(f"Sleeping {int(sleep_amount)} seconds.")
-        time.sleep(sleep_amount)
-
-        print("Calling genArchiveRecords.")
-        record_count = 0
-        for record in mqtt_requester.genArchiveRecords(None):
-            record_count += 1
+    print("Calling genStartupRecords.")
+    record_count = 0
+    prev_datetime = 0
+    start_time = time.time()
+    for record in mqtt_requester.genStartupRecords(None):
+        record_count += 1
+        time_delta = record['dateTime'] - prev_datetime
+        if time_delta != 300:
+            print(f"Unexpected time delta: {time_delta}, record={record_count}, "
+                  f"dateTime={weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
+        prev_datetime = record['dateTime']
+        if record_count % 1000 == 0:
             print(f"Record {record_count}: "
                   f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
 
-        mqtt_requester.closePort()
+    run_time = time.time() - start_time
+    print(f"Total record count: {record_count} in {run_time} seconds ({run_time/60} minutes).")
 
-    def run_fix(options, config_dict, engine):
-        ''' Fill the gaps in the replicated archives. Returns the exit status. '''
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import mqttreplicate
-        import weeutil.weeutil
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    sleep_amount = calculate_sleep(archive_interval, archive_delay)
+    print(f"Sleeping {int(sleep_amount)} seconds.")
+    time.sleep(sleep_amount)
 
-        requester_section = config_dict['MQTTReplicate']['Requester']
-        interval = options.interval or weeutil.weeutil.to_int(requester_section.get('archive_interval', 300))
+    print("Calling genArchiveRecords.")
+    record_count = 0
+    for record in mqtt_requester.genArchiveRecords(None):
+        record_count += 1
+        print(f"Record {record_count}: "
+              f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
 
-        plans, failed = scan_plan(config_dict, requester_section, interval, options)
-        if failed:
-            return 2
-        if not plans or options.dry_run:
-            return 0
+    mqtt_requester.closePort()
 
-        fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
-                                            subscribe_archive=False)
-        try:
-            batch_writes(fixer)
-            stored = fill_gaps(fixer, plans, interval)
-        finally:
-            fixer.closePort()
-        for line in format_fix_stored(stored):
-            print(line)
+def run_fix(options, config_dict, engine):
+    ''' Fill the gaps in the replicated archives. Returns the exit status. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import mqttreplicate
+    import weeutil.weeutil
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
 
-        remaining = remaining_gaps(config_dict, requester_section, interval,
-                                   options.tolerance, options.binding,
-                                   getattr(options, 'start', None))
-        for name, count in remaining.items():
-            print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
-        return 1 if any(remaining.values()) else 0
+    requester_section = config_dict['MQTTReplicate']['Requester']
+    interval = options.interval or weeutil.weeutil.to_int(requester_section.get('archive_interval', 300))
 
-    def run_backfill(options, config_dict, engine):  # pylint: disable=too-many-locals
-        ''' Complete each replicated archive from its newest record onwards. Returns the exit status. '''
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import mqttreplicate
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    plans, failed = scan_plan(config_dict, requester_section, interval, options)
+    if failed:
+        return 2
+    if not plans or options.dry_run:
+        return 0
 
-        requester_section = config_dict['MQTTReplicate']['Requester']
-        requester_section.update(catchup_options(options))
+    fixer = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
+                                        subscribe_archive=False)
+    try:
+        batch_writes(fixer)
+        stored = fill_gaps(fixer, plans, interval)
+    finally:
+        fixer.closePort()
+    for line in format_fix_stored(stored):
+        print(line)
 
-        # The requester opens every configured binding, which creates a database that does not
-        # exist yet; that is what makes this the command for a replica's first load.
-        backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
-                                               request_total=True, subscribe_archive=False)
-        status = 0
-        try:
-            writers = batch_writes(backfill)
-            plans = backfill_plan(writers, requester_section, options.binding)
-            for index, (name, before, start, newest) in enumerate(plans, 1):
-                binding_status = format_binding_status(name, index, len(plans))
-                print(format_backfill_report(binding_status, before, newest))
-                if options.dry_run:
-                    continue
-                writer = writers[name]
-                # The responder's newest record is not known ahead of the request, so the range
-                # has no total; its progress is reported every 'limit' records, like a gap's.
-                writer.start_range(None, backfill.config.limit or PROGRESS_RECORDS, binding_status)
-                request_gaps(backfill, name, [(start, backfill.config.end_timestamp)],
-                             backfill.config.publish_qos,
-                             backfill.data_bindings[name]['request_topic'])
-                store_gap(writer, backfill.gen_replica_record(backfill.config.startup_max_tries,
-                                                              backfill.config.startup_wait_before_retry,
-                                                              stop_on_catchup_complete=True))
-                total, newest = archive_extent(writer.manager)
-                print(format_backfill_result(binding_status, total - before, total, newest))
-                if catchup_incomplete(backfill, name):
-                    # The waiter gave up or the responder reported an incomplete response.
-                    print(f'{binding_status}: the catchup did not finish; '
-                          'run the command again to continue.')
-                    status = 1
-        finally:
-            backfill.closePort()
-        return status
+    remaining = remaining_gaps(config_dict, requester_section, interval,
+                               options.tolerance, options.binding,
+                               getattr(options, 'start', None))
+    for name, count in remaining.items():
+        print(f'{name}: {count} gaps remain.' if count else f'{name}: no gaps.')
+    return 1 if any(remaining.values()) else 0
 
-    def run_holes(options, config_dict):
-        ''' Report the gaps in each replicated archive. Returns the exit status. '''
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import weeutil.weeutil
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+def run_backfill(options, config_dict, engine):  # pylint: disable=too-many-locals
+    ''' Complete each replicated archive from its newest record onwards. Returns the exit status. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import mqttreplicate
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
 
-        requester = config_dict['MQTTReplicate']['Requester']
-        interval = options.interval or weeutil.weeutil.to_int(requester.get('archive_interval', 300))
-        found = False
-        failed = False
-        for instance, binding_name, secondary_name in binding_names(requester, options.binding):
-            binding_found, binding_failed = report_binding_gaps(
-                config_dict, f'{instance}/{binding_name}', secondary_name,
-                interval, options.tolerance, options.max_gaps,
-                getattr(options, 'start', None))
-            found = found or binding_found
-            failed = failed or binding_failed
+    requester_section = config_dict['MQTTReplicate']['Requester']
+    requester_section.update(catchup_options(options))
 
-        if failed:
-            return 2
-        return 1 if found else 0
+    # The requester opens every configured binding, which creates a database that does not
+    # exist yet; that is what makes this the command for a replica's first load.
+    backfill = mqttreplicate.MQTTRequester(config_dict, engine, request_missing=False,
+                                           request_total=True, subscribe_archive=False)
+    status = 0
+    try:
+        writers = batch_writes(backfill)
+        plans = backfill_plan(writers, requester_section, options.binding)
+        for index, (name, before, start, newest) in enumerate(plans, 1):
+            binding_status = format_binding_status(name, index, len(plans))
+            print(format_backfill_report(binding_status, before, newest))
+            if options.dry_run:
+                continue
+            writer = writers[name]
+            # The responder's newest record is not known ahead of the request, so the range
+            # has no total; its progress is reported every 'limit' records, like a gap's.
+            writer.start_range(None, backfill.config.limit or PROGRESS_RECORDS, binding_status)
+            request_gaps(backfill, name, [(start, backfill.config.end_timestamp)],
+                         backfill.config.publish_qos,
+                         backfill.data_bindings[name]['request_topic'])
+            store_gap(writer, backfill.gen_replica_record(backfill.config.startup_max_tries,
+                                                          backfill.config.startup_wait_before_retry,
+                                                          stop_on_catchup_complete=True))
+            total, newest = archive_extent(writer.manager)
+            print(format_backfill_result(binding_status, total - before, total, newest))
+            if catchup_incomplete(backfill, name):
+                # The waiter gave up or the responder reported an incomplete response.
+                print(f'{binding_status}: the catchup did not finish; '
+                      'run the command again to continue.')
+                status = 1
+    finally:
+        backfill.closePort()
+    return status
 
-    def run_responder(config_dict, engine):
-        ''' Run as a responder in 'standalone mode'. '''
-        config_dict['MQTTReplicate']['Responder']['enable'] = True
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import mqttreplicate
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
-        mqttreplicate.MQTTResponder(engine, config_dict)
+def run_holes(options, config_dict):
+    ''' Report the gaps in each replicated archive. Returns the exit status. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weeutil.weeutil
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
 
-    def main():
-        """ Run it."""
+    requester = config_dict['MQTTReplicate']['Requester']
+    interval = options.interval or weeutil.weeutil.to_int(requester.get('archive_interval', 300))
+    found = False
+    failed = False
+    for instance, binding_name, secondary_name in binding_names(requester, options.binding):
+        binding_found, binding_failed = report_binding_gaps(
+            config_dict, f'{instance}/{binding_name}', secondary_name,
+            interval, options.tolerance, options.max_gaps,
+            getattr(options, 'start', None))
+        found = found or binding_found
+        failed = failed or binding_failed
 
-        arg_parser = argparse.ArgumentParser()
-        arg_parser.add_argument('--version', action='version', version=f'%(prog)s {module_version()}')
+    if failed:
+        return 2
+    return 1 if found else 0
 
-        subparsers = arg_parser.add_subparsers(dest='command')
-        _ = requester_options(subparsers)
-        _ = responder_options(subparsers)
-        _ = holes_options(subparsers)
-        _ = fix_options(subparsers)
-        _ = backfill_options(subparsers)
+def run_responder(config_dict, engine):
+    ''' Run as a responder in 'standalone mode'. '''
+    config_dict['MQTTReplicate']['Responder']['enable'] = True
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import mqttreplicate
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    mqttreplicate.MQTTResponder(engine, config_dict)
 
-        options = arg_parser.parse_args()
-        locations = process_locations(options)
-        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-        import weewx.engine
-        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+def build_parser():
+    """ The command line parser. """
+    arg_parser = argparse.ArgumentParser()
+    arg_parser.add_argument('--version', action='version', version=f'%(prog)s {module_version()}')
 
-        config_dict = setup_config(locations['config_file'], options.debug)
+    subparsers = arg_parser.add_subparsers(dest='command')
+    _ = requester_options(subparsers)
+    _ = responder_options(subparsers)
+    _ = holes_options(subparsers)
+    _ = fix_options(subparsers)
+    _ = backfill_options(subparsers)
+    return arg_parser
 
-        # A scan needs no engine.
-        if options.command == 'holes':
-            return run_holes(options, config_dict)
 
-        engine = weewx.engine.DummyEngine(config_dict)
+def main(argv=None):
+    """ Run it. """
 
-        if options.command == 'fix':
-            return run_fix(options, config_dict, engine)
-        if options.command == 'backfill':
-            return run_backfill(options, config_dict, engine)
-        if options.command == 'requester':
-            run_requester(options, config_dict, engine)
-            return 0
-        if options.command == 'responder':
-            run_responder(config_dict, engine)
-            return 0
-
+    arg_parser = build_parser()
+    options = arg_parser.parse_args(argv)
+    if options.command is None:
         arg_parser.print_help()
         return 0
+
+    locations = process_locations(options)
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weewx.engine
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+
+    config_dict = setup_config(locations['config_file'], options.debug)
+
+    # A scan needs no engine.
+    if options.command == 'holes':
+        return run_holes(options, config_dict)
+
+    engine = weewx.engine.DummyEngine(config_dict)
+
+    if options.command == 'fix':
+        return run_fix(options, config_dict, engine)
+    if options.command == 'backfill':
+        return run_backfill(options, config_dict, engine)
+    if options.command == 'requester':
+        run_requester(options, config_dict, engine)
+    elif options.command == 'responder':
+        run_responder(config_dict, engine)
+    return 0
+
 
 if __name__ == '__main__':
     sys.exit(main())

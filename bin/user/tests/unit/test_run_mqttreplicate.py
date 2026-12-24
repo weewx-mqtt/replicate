@@ -6,6 +6,8 @@
 
 # pylint: disable=missing-module-docstring, missing-class-docstring, missing-function-docstring
 
+import contextlib
+import io
 import sqlite3
 import subprocess
 import sys
@@ -67,6 +69,86 @@ class TestRunMQTTReplicate(unittest.TestCase):
         result = self.run_standalone('responder', '--help')
         self.assertIn('Run MQTTReplicate as a responder in standalone mode.', result.stdout)
         self.assertNotIn('ToDo', result.stdout)
+
+    def test_build_parser_parses_each_subcommand(self):
+        for command in ('requester', 'responder', 'holes', 'fix', 'backfill'):
+            options = user.run_mqttreplicate.build_parser().parse_args([command])
+
+            self.assertEqual(options.command, command)
+            self.assertEqual(options.install_type, 'package')
+
+    def test_build_parser_parses_the_common_options(self):
+        options = user.run_mqttreplicate.build_parser().parse_args(
+            ['requester', '--install-type', 'git', '--config-file', 'weewx.conf'])
+
+        self.assertEqual(options.install_type, 'git')
+        self.assertEqual(options.config_file, 'weewx.conf')
+
+    def test_build_parser_rejects_an_unknown_subcommand(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                user.run_mqttreplicate.build_parser().parse_args(['bogus'])
+
+        self.assertEqual(error.exception.code, 2)
+
+    def test_no_command_prints_the_help(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            status = user.run_mqttreplicate.main([])
+
+        self.assertEqual(status, 0)
+        self.assertIn('usage:', stdout.getvalue())
+
+    def test_holes_is_dispatched_without_an_engine(self):
+        with mock.patch.object(user.run_mqttreplicate, 'process_locations',
+                               return_value={'config_file': 'weewx.conf'}), \
+             mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}), \
+             mock.patch.object(user.run_mqttreplicate, 'run_holes', return_value=1) as run_holes, \
+             mock.patch('weewx.engine.DummyEngine') as dummy_engine:
+            status = user.run_mqttreplicate.main(['holes', '--config-file', 'weewx.conf'])
+
+        self.assertEqual(status, 1)
+        dummy_engine.assert_not_called()
+        options = run_holes.call_args[0][0]
+        self.assertEqual(options.command, 'holes')
+        self.assertEqual(options.config_file, 'weewx.conf')
+
+    def test_fix_is_dispatched_with_an_engine(self):
+        engine = mock.Mock()
+        with mock.patch.object(user.run_mqttreplicate, 'process_locations',
+                               return_value={'config_file': 'weewx.conf'}), \
+             mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}) as setup_config, \
+             mock.patch.object(user.run_mqttreplicate, 'run_fix', return_value=2) as run_fix, \
+             mock.patch('weewx.engine.DummyEngine', return_value=engine):
+            status = user.run_mqttreplicate.main(['fix', '--debug', 'off'])
+
+        self.assertEqual(status, 2)
+        setup_config.assert_called_once_with('weewx.conf', 'off')
+        self.assertEqual(run_fix.call_args[0][2], engine)
+
+    def test_requester_is_dispatched(self):
+        engine = mock.Mock()
+        with mock.patch.object(user.run_mqttreplicate, 'process_locations',
+                               return_value={'config_file': 'weewx.conf'}), \
+             mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}), \
+             mock.patch.object(user.run_mqttreplicate, 'run_requester') as run_requester, \
+             mock.patch('weewx.engine.DummyEngine', return_value=engine):
+            status = user.run_mqttreplicate.main(['requester'])
+
+        self.assertEqual(status, 0)
+        self.assertEqual(run_requester.call_args[0][2], engine)
+
+    def test_responder_is_dispatched(self):
+        engine = mock.Mock()
+        with mock.patch.object(user.run_mqttreplicate, 'process_locations',
+                               return_value={'config_file': 'weewx.conf'}), \
+             mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}), \
+             mock.patch.object(user.run_mqttreplicate, 'run_responder') as run_responder, \
+             mock.patch('weewx.engine.DummyEngine', return_value=engine):
+            status = user.run_mqttreplicate.main(['responder'])
+
+        self.assertEqual(status, 0)
+        run_responder.assert_called_once_with({}, engine)
 
     def test_catchup_options_default_to_nothing(self):
         options = SimpleNamespace(end_timestamp=None, limit=None, chunk=None,
