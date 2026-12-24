@@ -456,8 +456,8 @@ typical_install_locations = {
     },
 }
 
-def common_options(parser):
-    ''' Setup parsing for options that are common between the requester and responder. '''
+def common_options(parser, config_file=True):
+    ''' Setup parsing for options that are common between the commands. '''
     parser.add_argument("--install-type", choices=["pip", "package", "git"],
                         help="The type of install used.",
                         default="package")
@@ -470,8 +470,9 @@ def common_options(parser):
                         help="The user directory.",)
     parser.add_argument("--bin-root",
                         help="The location of the WeeWX executables.",)
-    parser.add_argument("--config-file",
-                        help="The WeeWX configuration.",)
+    if config_file:
+        parser.add_argument("--config-file",
+                            help="The WeeWX configuration.",)
 
 def requester_options(parser):
     ''' Setup parser when running as the requester. '''
@@ -574,13 +575,37 @@ def responder_options(parser):
 
     return subparser
 
+def configure_options(parser):
+    ''' Setup parser when configuring MQTTReplicate. '''
+    subparser = parser.add_parser('configure',
+                                  description='''
+Run MQTTReplicate in configure mode.
+Configure mode provides utilities that make MQTTReplicate easier to configure.
+See https://weewx-mqtt.github.io/replicate/configurator-mode/ for more information.
+''',
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    common_options(subparser, config_file=False)
+    subparser.add_argument('--create-example', help="Create an example MQTTReplicate configuration.")
+    try:
+        # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+        from user import weewx_common
+        # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    except ImportError:
+        # WeeWX is not on the path yet: --version and the top-level help can still be answered.
+        return subparser
+    weewx_common.Configurator.add_common_options(subparser, conf_option='--conf',
+                                                 conf_required=False, enable_option=True)
+    return subparser
+
 def process_locations(options):
     ''' Set the location of WeeWX bits and pieces. '''
+    config_file = getattr(options, 'config_file', None)
     locations = {
         'weewx_root': options.weewx_root if options.weewx_root else typical_install_locations[options.install_type]['weewx_root'],
         'user_root': options.user_root if options.user_root else typical_install_locations[options.install_type]['user_root'],
         'bin_root': options.bin_root if options.bin_root else typical_install_locations[options.install_type]['bin_root'],
-        'config_file': options.config_file if options.config_file else typical_install_locations[options.install_type]['config_file'],
+        'config_file': config_file if config_file else typical_install_locations[options.install_type]['config_file'],
     }
 
     for key, value in locations.items():
@@ -775,6 +800,24 @@ def run_responder(config_dict, engine):
     # Need to setup python path before importing - pylint: enable=import-outside-toplevel
     mqttreplicate.MQTTResponder(engine, config_dict)
 
+def run_configure(arg_parser, options):
+    ''' Configure MQTTReplicate. Returns the exit status. '''
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import mqttreplicate
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    return mqttreplicate.Configurator(arg_parser, options).run()
+
+def preparse_locations(argv):
+    ''' Resolve the location options before the parser is built.
+
+    The configure options come from weewx_common, which can only be imported
+    once process_locations() has put WeeWX on the path.
+    '''
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    common_options(pre_parser, config_file=False)
+    pre_options, _ = pre_parser.parse_known_args(argv)
+    return process_locations(pre_options)
+
 def build_parser():
     """ The command line parser. """
     arg_parser = argparse.ArgumentParser()
@@ -786,11 +829,15 @@ def build_parser():
     _ = holes_options(subparsers)
     _ = fix_options(subparsers)
     _ = backfill_options(subparsers)
+    _ = configure_options(subparsers)
     return arg_parser
 
 
 def main(argv=None):
     """ Run it. """
+
+    argv = sys.argv[1:] if argv is None else argv
+    locations = preparse_locations(argv) if argv[:1] == ['configure'] else None
 
     arg_parser = build_parser()
     options = arg_parser.parse_args(argv)
@@ -798,7 +845,11 @@ def main(argv=None):
         arg_parser.print_help()
         return 0
 
-    locations = process_locations(options)
+    if locations is None:
+        locations = process_locations(options)
+    if options.command == 'configure':
+        return run_configure(arg_parser, options)
+
     # Need to setup python path before importing - pylint: disable=import-outside-toplevel
     import weewx.engine
     # Need to setup python path before importing - pylint: enable=import-outside-toplevel

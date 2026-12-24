@@ -8,9 +8,11 @@
 
 import contextlib
 import io
+import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -25,6 +27,7 @@ import user.mqttreplicate
 import user.run_mqttreplicate
 
 SCRIPT = Path(__file__).resolve().parents[4] / 'bin' / 'user' / 'run_mqttreplicate.py'
+
 
 def sqlite_manager(connection, table_name='archive'):
     """ Wrap an sqlite connection in the manager methods the scanner uses. """
@@ -70,8 +73,25 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertIn('Run MQTTReplicate as a responder in standalone mode.', result.stdout)
         self.assertNotIn('ToDo', result.stdout)
 
+    def test_configure_help(self):
+        result = self.run_standalone('configure', '--help')
+        self.assertIn('Run MQTTReplicate in configure mode.', result.stdout)
+        for option in ('--conf', '--create-example', '--validate', '--enable', '--install-type'):
+            self.assertIn(option, result.stdout)
+        self.assertNotIn('--config-file', result.stdout)
+
+    def test_configure_create_example(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            example_path = os.path.join(tmp_dir, 'example.conf')
+            self.run_standalone('configure', '--create-example', example_path)
+
+            with open(example_path, encoding='utf-8') as file_object:
+                contents = file_object.read()
+        self.assertIn('[MQTTReplicate]', contents)
+        self.assertIn('[[Requester]]', contents)
+
     def test_build_parser_parses_each_subcommand(self):
-        for command in ('requester', 'responder', 'holes', 'fix', 'backfill'):
+        for command in ('requester', 'responder', 'holes', 'fix', 'backfill', 'configure'):
             options = user.run_mqttreplicate.build_parser().parse_args([command])
 
             self.assertEqual(options.command, command)
@@ -149,6 +169,20 @@ class TestRunMQTTReplicate(unittest.TestCase):
 
         self.assertEqual(status, 0)
         run_responder.assert_called_once_with({}, engine)
+
+    def test_configure_is_dispatched(self):
+        with mock.patch.object(user.run_mqttreplicate, 'process_locations',
+                               return_value={'config_file': 'weewx.conf'}), \
+             mock.patch.object(user.run_mqttreplicate, 'setup_config') as setup_config, \
+             mock.patch.object(user.run_mqttreplicate, 'run_configure', return_value=1) as run_configure:
+            status = user.run_mqttreplicate.main(
+                ['configure', '--conf', 'weewx.conf', '--validate'])
+
+        self.assertEqual(status, 1)
+        setup_config.assert_not_called()
+        options = run_configure.call_args[0][1]
+        self.assertEqual(options.command, 'configure')
+        self.assertEqual(options.conf, 'weewx.conf')
 
     def test_catchup_options_default_to_nothing(self):
         options = SimpleNamespace(end_timestamp=None, limit=None, chunk=None,

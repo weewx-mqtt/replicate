@@ -2362,21 +2362,6 @@ def _default_config():
 class Configurator(weewx_common.Configurator):
     """ Configure MQTTReplicate. """
 
-    description = '''
-Run MQTTReplicate in configure mode.
-Configure mode provides utilities that make MQTTReplicate easier to configure.
-See https://weewx-mqtt.github.io/replicate/configurator-mode/ for more information.
-'''
-
-    @classmethod
-    def add_parsers(cls, parser, subcommand='configure'):  # pylint: disable=arguments-differ
-        command_parser = parser.add_parser(subcommand,
-                                           description=cls.description,
-                                           formatter_class=argparse.RawDescriptionHelpFormatter)
-        command_parser.add_argument('--create-example', help="Create an example MQTTReplicate configuration.")
-        cls.add_common_options(command_parser, conf_option='--conf', conf_required=False, enable_option=True)
-        return command_parser
-
     def __init__(self, parser, options, **kwargs):
         if self._needs_config(options) and not getattr(options, 'conf', None):
             parser.error("'--conf' is required for this action.")
@@ -2467,7 +2452,6 @@ def build_parser():
                             version=f"mqttreplicate version is {VERSION}")
 
     subparsers = arg_parser.add_subparsers(dest='command')
-    Configurator.add_parsers(subparsers)
     add_request_parser(subparsers)
     add_respond_parser(subparsers)
     return arg_parser
@@ -2510,12 +2494,8 @@ def _run_respond(config_dict):
         mqtt_responder.shutDown()
 
 
-def run(options, out=None, err=None):
+def run(options):
     """ Run the selected command, returning the exit code. """
-    out = sys.stdout if out is None else out
-    err = sys.stderr if err is None else err
-    if options.command == 'configure':
-        return Configurator(build_parser(), options).run(out=out, err=err)
     if options.command not in ('request', 'respond'):
         # No command still gets the usage text, without loading the configuration.
         build_parser().print_help()

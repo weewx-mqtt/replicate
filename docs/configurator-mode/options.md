@@ -7,6 +7,8 @@ nav_order: 3
 ## Options
 
 The MQTTReplicate `configure` mode uses `--conf` to name the WeeWX configuration file.
+It is run from the standalone runner, so it also accepts the runner's location options
+(`--install-type`, `--weewx-root`, `--user-root`, `--bin-root` and `--debug`).
 Actions that read the configuration stanza require `--conf`; `--create-example` and
 `--print-configspec` generate from the registered spec without reading the file.
 

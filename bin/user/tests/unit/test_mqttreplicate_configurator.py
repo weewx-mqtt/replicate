@@ -19,6 +19,7 @@ import mock
 import helpers
 
 import user.mqttreplicate
+import user.run_mqttreplicate
 
 
 VALID_SECTION = '''\
@@ -47,7 +48,7 @@ def parse_args_expect_error(test_case, argv, expected_stderr):
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
         with test_case.assertRaises(SystemExit) as error:
-            user.mqttreplicate.build_parser().parse_args(argv)
+            user.run_mqttreplicate.build_parser().parse_args(argv)
 
     test_case.assertEqual(error.exception.code, 2)
     test_case.assertIn(expected_stderr, stderr.getvalue())
@@ -55,7 +56,7 @@ def parse_args_expect_error(test_case, argv, expected_stderr):
 
 class TestBuildParser(unittest.TestCase):
     def test_configure_uses_the_conf_flag_name(self):
-        options = user.mqttreplicate.build_parser().parse_args(
+        options = user.run_mqttreplicate.build_parser().parse_args(
             ['configure', '--conf', 'weewx.conf', '--validate'])
 
         self.assertEqual(options.command, 'configure')
@@ -65,23 +66,28 @@ class TestBuildParser(unittest.TestCase):
         parse_args_expect_error(self, ['configure', '--config', 'weewx.conf'],
                                 'unrecognized arguments: --config')
 
+    def test_configure_does_not_accept_the_config_file_flag(self):
+        parse_args_expect_error(self, ['configure', '--config-file', 'weewx.conf'],
+                                'unrecognized arguments: --config-file')
+
+    def test_configure_accepts_the_location_options(self):
+        options = user.run_mqttreplicate.build_parser().parse_args(
+            ['configure', '--conf', 'weewx.conf', '--install-type', 'git', '--weewx-root', '/srv/weewx'])
+
+        self.assertEqual(options.install_type, 'git')
+        self.assertEqual(options.weewx_root, '/srv/weewx')
+
     def test_configure_accepts_enable(self):
-        options = user.mqttreplicate.build_parser().parse_args(
+        options = user.run_mqttreplicate.build_parser().parse_args(
             ['configure', '--conf', 'weewx.conf', '--enable', 'true'])
 
         self.assertEqual(options.enable, 'true')
 
     def test_configure_create_example_needs_no_conf(self):
-        options = user.mqttreplicate.build_parser().parse_args(
+        options = user.run_mqttreplicate.build_parser().parse_args(
             ['configure', '--create-example', 'example.conf'])
 
         self.assertIsNone(options.conf)
-
-    def test_request_still_parses(self):
-        options = user.mqttreplicate.build_parser().parse_args(
-            ['request', '--conf', 'weewx.conf'])
-
-        self.assertEqual(options.command, 'request')
 
 
 class TestConfiguratorInput(unittest.TestCase):
@@ -131,7 +137,7 @@ class ValidationHelpers(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp_dir.cleanup)
-        self.parser = user.mqttreplicate.build_parser()
+        self.parser = user.run_mqttreplicate.build_parser()
 
     def _write(self, name, contents):
         path = os.path.join(self.tmp_dir.name, name)
@@ -615,7 +621,7 @@ class TestActions(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp_dir.cleanup)
-        self.parser = user.mqttreplicate.build_parser()
+        self.parser = user.run_mqttreplicate.build_parser()
 
     def _path(self, name):
         return os.path.join(self.tmp_dir.name, name)
@@ -693,27 +699,6 @@ class TestActions(unittest.TestCase):
             user.mqttreplicate.Configurator(parser, options)
 
         self.assertEqual(parser.error.call_args[0][0], "'--enable' is mutually exclusive with '--validate'.")
-
-
-class TestRun(unittest.TestCase):
-    # pylint: disable=consider-using-with
-
-    def test_configure_dispatches_to_the_configurator(self):
-        tmp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp_dir.cleanup)
-        conf_path = os.path.join(tmp_dir.name, 'weewx.conf')
-        with open(conf_path, 'w', encoding='utf-8') as file_object:
-            file_object.write(CLEAN_SECTION)
-        options = user.mqttreplicate.build_parser().parse_args(
-            ['configure', '--conf', conf_path, '--validate'])
-
-        self.assertEqual(user.mqttreplicate.run(options, out=io.StringIO(), err=io.StringIO()), 0)
-
-    def test_main_runs_the_selected_command(self):
-        example_path = os.path.join(tempfile.mkdtemp(), 'example.conf')
-
-        self.assertEqual(user.mqttreplicate.main(['configure', '--create-example', example_path]), 0)
-        self.assertTrue(os.path.exists(example_path))
 
 
 if __name__ == '__main__':
