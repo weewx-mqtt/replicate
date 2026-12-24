@@ -793,12 +793,17 @@ def run_holes(options, config_dict):
     return 1 if found else 0
 
 def run_responder(config_dict, engine):
-    ''' Run as a responder in 'standalone mode'. '''
+    ''' Run as a responder in 'standalone mode' until interrupted. '''
     config_dict['MQTTReplicate']['Responder']['enable'] = True
     # Need to setup python path before importing - pylint: disable=import-outside-toplevel
     import mqttreplicate
     # Need to setup python path before importing - pylint: enable=import-outside-toplevel
-    mqttreplicate.MQTTResponder(engine, config_dict)
+    mqtt_responder = mqttreplicate.MQTTResponder(engine, config_dict)
+    try:
+        while True:
+            time.sleep(2)
+    except KeyboardInterrupt:
+        mqtt_responder.shutDown()
 
 def run_configure(arg_parser, options):
     ''' Configure MQTTReplicate. Returns the exit status. '''

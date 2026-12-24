@@ -11,6 +11,8 @@ Or stated differently, the `genArchiveRecods` method is not run.
 
 **Note:** the `enable` flag in the `[[Responder]]` section is ignored.
 
+The responder runs until interrupted (Ctrl-C), then stops its threads and the MQTT connection.
+
 ## Invocation
 
 The following arguments

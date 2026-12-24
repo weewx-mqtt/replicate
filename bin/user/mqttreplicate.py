@@ -2429,21 +2429,6 @@ def add_request_parser(parser):
     return subparser
 
 
-def add_respond_parser(parser):
-    ''' Add the responder parser. '''
-    description = '''
-'''
-    subparser = parser.add_parser('respond',
-                                  description=description,
-                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-
-    subparser.add_argument("--conf",
-                           required=True,
-                           help="The WeeWX configuration file. Typically weewx.conf.")
-
-    return subparser
-
-
 def build_parser():
     """ The command line parser. """
     arg_parser = argparse.ArgumentParser()
@@ -2453,7 +2438,6 @@ def build_parser():
 
     subparsers = arg_parser.add_subparsers(dest='command')
     add_request_parser(subparsers)
-    add_respond_parser(subparsers)
     return arg_parser
 
 
@@ -2482,30 +2466,15 @@ def _run_request(config_dict):
     print('done')
 
 
-def _run_respond(config_dict):
-    """ Run the responder until interrupted. """
-    del config_dict['MQTTReplicate']['Responder']['enable']
-    engine = weewx.engine.DummyEngine(config_dict)
-    mqtt_responder = MQTTResponder(engine, config_dict)
-    try:
-        while True:
-            time.sleep(2)
-    except KeyboardInterrupt:
-        mqtt_responder.shutDown()
-
-
 def run(options):
     """ Run the selected command, returning the exit code. """
-    if options.command not in ('request', 'respond'):
+    if options.command != 'request':
         # No command still gets the usage text, without loading the configuration.
         build_parser().print_help()
         return 0
 
     config_dict = _read_config(options)
-    if options.command == 'request':
-        _run_request(config_dict)
-    else:
-        _run_respond(config_dict)
+    _run_request(config_dict)
     print("done")
     return 0
 

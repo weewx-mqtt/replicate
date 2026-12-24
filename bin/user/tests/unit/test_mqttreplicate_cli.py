@@ -33,13 +33,7 @@ class TestBuildParser(unittest.TestCase):
 
         self.assertEqual(options.timestamp, 1700000000)
 
-    def test_respond(self):
-        options = user.mqttreplicate.build_parser().parse_args(['respond', '--conf', 'weewx.conf'])
-
-        self.assertEqual(options.command, 'respond')
-        self.assertEqual(options.conf, 'weewx.conf')
-
-    def test_respond_requires_the_config(self):
+    def test_respond_is_not_a_command(self):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as error:
                 user.mqttreplicate.build_parser().parse_args(['respond'])
@@ -83,17 +77,6 @@ class TestRun(unittest.TestCase):
         read_config.assert_called_once_with(options)
         run_request.assert_called_once_with(config_dict)
         self.assertIn('done', stdout.getvalue())
-
-    def test_respond_dispatches(self):
-        options = SimpleNamespace(command='respond', conf='weewx.conf')
-        config_dict = {'MQTTReplicate': {}}
-        with mock.patch.object(user.mqttreplicate, '_read_config', return_value=config_dict) as read_config:
-            with mock.patch.object(user.mqttreplicate, '_run_respond') as run_respond:
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(user.mqttreplicate.run(options), 0)
-
-        read_config.assert_called_once_with(options)
-        run_respond.assert_called_once_with(config_dict)
 
 
 if __name__ == '__main__':

@@ -170,6 +170,22 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(status, 0)
         run_responder.assert_called_once_with({}, engine)
 
+    def test_responder_runs_until_interrupted(self):
+        responder = mock.Mock()
+        fake_mqttreplicate = mock.Mock()
+        fake_mqttreplicate.MQTTResponder.return_value = responder
+        config_dict = {'MQTTReplicate': {'Responder': {}}}
+        engine = mock.Mock()
+
+        with mock.patch.dict(sys.modules, {'mqttreplicate': fake_mqttreplicate}), \
+             mock.patch.object(user.run_mqttreplicate.time, 'sleep', side_effect=KeyboardInterrupt) as sleep:
+            user.run_mqttreplicate.run_responder(config_dict, engine)
+
+        self.assertTrue(config_dict['MQTTReplicate']['Responder']['enable'])
+        fake_mqttreplicate.MQTTResponder.assert_called_once_with(engine, config_dict)
+        sleep.assert_called_once_with(2)
+        responder.shutDown.assert_called_once_with()
+
     def test_configure_is_dispatched(self):
         with mock.patch.object(user.run_mqttreplicate, 'process_locations',
                                return_value={'config_file': 'weewx.conf'}), \
