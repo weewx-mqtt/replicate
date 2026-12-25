@@ -2248,11 +2248,11 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
             self._validate_cross_side(requester, responder, config_dict)
 
     def _validate_credentials(self, side, section):
-        """ Report a lone username or password; the client applies them as a pair. """
+        """ Report a password without a username; the client applies a username alone. """
         username = section.get('username') or None
         password = section.get('password') or None
-        if (username is None) != (password is None):
-            self._error_msgs.append(f"The [[{side}]] section must set both 'username' and 'password', or neither.")
+        if username is None and password is not None:
+            self._error_msgs.append(f"The [[{side}]] section must set 'username' when 'password' is set.")
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """
