@@ -447,7 +447,7 @@ def parse_responder_config(config_dict, logger):
                                    enabled=False,
                                    wait_for_thread_shutdown=wait_for_thread_shutdown)
 
-    exclude_keys = ['password']
+    exclude_keys = ['username', 'password']
     sanitized_service_dict = {k: service_dict[k] for k in set(list(service_dict.keys())) - set(exclude_keys)}
     logger.debug(None, f"Sanitized configuration (removed: {', '.join(exclude_keys)}): {sanitized_service_dict}.")
 
@@ -1098,7 +1098,7 @@ def parse_requester_config(config_dict, logger):
     client_id = 'MQTTReplicateRequest-' + str(random.randint(1000, 9999))  # nosec B311 - client id suffix, not security
 
     stn_dict = config_dict['MQTTReplicate']['Requester']
-    exclude_keys = ['password']
+    exclude_keys = ['username', 'password']
     sanitized_service_dict = {k: stn_dict[k] for k in set(list(stn_dict.keys())) - set(exclude_keys)}
     logger.debug(None, f"Sanitized configuration (removed: {', '.join(exclude_keys)}): {sanitized_service_dict}.")
 

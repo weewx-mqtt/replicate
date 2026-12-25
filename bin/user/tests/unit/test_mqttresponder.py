@@ -112,12 +112,15 @@ class TestMQTTResponder(unittest.TestCase):
         config, _, _ = create_responder_service_config(
             section_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
 
-        with patched_responder_service():
+        with patched_responder_service() as mocks:
             SUT = user.mqttreplicate.MQTTResponder(mock_engine, config)
 
             self.assertEqual(SUT.config.username, 'mqtt-user')
             self.assertEqual(SUT.config.password, 'mqtt-secret')
             SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+            logged = repr(mocks.logger.return_value.debug.call_args_list)
+            self.assertNotIn('mqtt-user', logged)
+            self.assertNotIn('mqtt-secret', logged)
 
     def test_blank_credentials_are_unset(self):
         mock_engine = mock.Mock()

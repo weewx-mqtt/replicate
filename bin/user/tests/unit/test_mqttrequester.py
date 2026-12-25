@@ -290,6 +290,9 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertEqual(SUT.config.username, 'mqtt-user')
             self.assertEqual(SUT.config.password, 'mqtt-secret')
             SUT.mqtt_client.set_credentials.assert_called_once_with('mqtt-user', 'mqtt-secret')
+            logged = repr(mocks.logger.return_value.debug.call_args_list)
+            self.assertNotIn('mqtt-user', logged)
+            self.assertNotIn('mqtt-secret', logged)
 
     def test_blank_credentials_are_unset(self):
         mock_engine = mock.Mock()
