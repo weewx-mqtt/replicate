@@ -32,16 +32,15 @@ The default is 60.
 ### username
 
 The username for broker authentication.
-Set both `username` and `password`, or neither.
-The default is unset; leave both unset when the broker allows anonymous access.
+May be set without a password; leave both unset for anonymous access.
+The default is unset.
 
 ### password
 
 The password for broker authentication.
-Set both `username` and `password`, or neither.
+Requires `username`.
 The default is unset.
 Quote the value if it contains a `#` or `;`.
-The password is removed from the debug configuration log.
 
 ### log_mqtt
 

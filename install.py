@@ -100,12 +100,12 @@ MQTTREPLICATE_CONFIG = """
         keepalive = 60
 
         # The username for broker authentication.
-        # Set both username and password, or neither.
+        # May be set without a password; leave both unset for anonymous access.
         # The default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither.
+        # Requires username.
         # The default is unset.
         password =
 
@@ -268,12 +268,12 @@ MQTTREPLICATE_CONFIG = """
         keepalive = 60
 
         # The username for broker authentication.
-        # Set both username and password, or neither.
+        # May be set without a password; leave both unset for anonymous access.
         # The default is unset.
         username =
 
         # The password for broker authentication.
-        # Set both username and password, or neither.
+        # Requires username.
         # The default is unset.
         password =
 
