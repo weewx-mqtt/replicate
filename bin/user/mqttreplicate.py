@@ -31,7 +31,7 @@ from user import weewx_common
 
 # All the weewx-mqtt extensions ship their own copy of mqttcommon. Fail loudly when the
 # loaded copy is older than this extension needs, instead of with a mysterious error later.
-if getattr(mqttcommon, 'MQTTCOMMON_API', (0, 0)) < (1, 6):
+if getattr(mqttcommon, 'MQTTCOMMON_API', (0, 0)) < (1, 7):
     raise ImportError("user.mqttcommon is too old. An older weewx-mqtt extension likely overwrote it during"
                       " install; reinstall or upgrade all the weewx-mqtt extensions.")
 
@@ -2248,11 +2248,8 @@ class MQTTReplicateConfiguration(weewx_common.ConfigValidator):  # pylint: disab
             self._validate_cross_side(requester, responder, config_dict)
 
     def _validate_credentials(self, side, section):
-        """ Report a password without a username; the client applies a username alone. """
-        username = section.get('username') or None
-        password = section.get('password') or None
-        if mqttcommon.invalid_credentials(username, password):
-            self._error_msgs.append(f"The [[{side}]] section must set 'username' when 'password' is set.")
+        """ Check the side's credentials. """
+        mqttcommon.validate_credentials(f'[[{side}]]', section, error_msgs=self._error_msgs)
 
     def _validate_instances(self, side, section, exact_instances=None):
         """ Validate a side's instances and bindings; exact_instances is None when unbounded. """
