@@ -10,8 +10,8 @@ A requester's databases are a copy of the responder's, and there are two ways to
 1. **Copy the database files.** If you can reach the primary's files, or another replica's, copy
    them. Nothing crosses MQTT, the result is the primary's archive as it stands, and the startup
    'catchup' that follows has only the records written since the copy to fetch.
-2. **Ask for everything.** When the files cannot be copied, `backfill` fetches the archive through
-   the responder, writing 200 records per database transaction instead of one.
+2. **Ask for everything.** When the files cannot be copied, `requester --backfill` fetches the
+   archive through the responder, writing 200 records per database transaction instead of one.
 
 Both are done with WeeWX stopped on the replica. WeeWX is started last, and it asks for whatever
 changed in between.
@@ -48,7 +48,7 @@ response window, so the requester cannot tell a finished archive from a paused o
 3. Start `weewxd`. The requester reads each copy's newest record and requests only what came after
    it, so the log shows a `Request 'catchup' ... payload/timestamp` per binding and then
    `Startup catchup finished`.
-4. Optionally run `holes` to confirm the copy: it only reads, so it is safe while `weewxd` runs.
+4. Optionally run `requester` to confirm the copy: it only reads, so it is safe while `weewxd` runs.
 
 Only the replica databases are copied. A host's own station and monitor databases are its own.
 
@@ -69,25 +69,27 @@ along and a copy taken while nothing writes is the one file.
 ## Asking for everything
 
 1. Configure the requester, and stop `weewxd` on the replica.
-2. `backfill --dry-run` prints what it will request. Then run it without `--dry-run`. An exit
-   status of 1 means a binding's catchup ran out of wait; run it again, and it resumes from that
+2. `requester --backfill --dry-run` prints what it will request. Then run it without `--dry-run`. An
+   exit status of 1 means a binding's catchup ran out of wait; run it again, and it resumes from that
    binding's newest record.
-3. `holes` reports gaps between the records fetched. A window the primary has no data for is a gap
-   that `fix` cannot fill either; any other gap is repaired by `fix`.
+3. `requester` reports gaps between the records fetched. A window the primary has no data for is a
+   gap that `requester --fix` cannot fill either; any other gap is repaired by `requester --fix`.
 4. Start `weewxd`. It asks for the records written since the newest backfilled one, which is a
    window or two.
 
-`backfill` creates databases that do not exist, using the schema their database section names, so
-step 1 works on a host where WeeWX has never run. Use `--binding` to do one binding at a time.
+`requester --backfill` creates databases that do not exist, using the schema their database section
+names, so step 1 works on a host where WeeWX has never run. Use `--binding` to do one binding at a
+time.
 
-See [standalone](../standalone/requester/) for the options of `holes`, `fix` and `backfill`.
+See [standalone](../standalone/requester/) for the options of `requester`, `requester --fix` and
+`requester --backfill`.
 
 ## Why the batch matters
 
 | how the records arrive | transactions |
 | --- | --- |
 | a copied database file | none |
-| `backfill` and `fix` | one per 200 records |
+| `requester --backfill` and `--fix` | one per 200 records |
 | the driver's startup 'catchup' | one per record |
 
 An insert is nearly free; a commit is not. Each transaction appends to the rollback journal and
@@ -95,9 +97,9 @@ syncs it before it returns, so a replica filled one record at a time is limited 
 commits, not by the size of the archive.
 
 WeeWX's `addRecord()` accepts a list of records and commits it in one transaction, in chunks of 200,
-which is the batch `backfill` and `fix` use. They pass `log_success=False` as well, so a batch does
-not log 200 lines. A duplicate inside a batch is rejected record by record and the rest of the batch
-is stored, so re-running the same range is harmless.
+which is the batch `requester --backfill` and `requester --fix` use. Both pass `log_success=False`
+as well, so a batch does not log 200 lines. A duplicate inside a batch is rejected record by record
+and the rest of the batch is stored, so re-running the same range is harmless.
 
 The driver itself cannot batch the main binding. Those records go through WeeWX's
 `NEW_ARCHIVE_RECORD` event, and `StdArchive` performs the insert, one record per event and
@@ -106,14 +108,15 @@ written by the requester as each record arrives - a batch of one.
 
 Daily summary tables (`archive_day_*`) need no separate step. The binding's manager
 (`weewx.manager.DaySummaryManager` or `WXDaySummaryManager`, set by `manager` in the database
-binding) updates them as part of each archive insert, in the same transaction, so `backfill` and
-`fix` maintain them too. A binding configured with plain `weewx.manager.Manager` has no daily
+binding) updates them as part of each archive insert, in the same transaction, so
+`requester --backfill` and `requester --fix` maintain them too. A binding configured with plain
+`weewx.manager.Manager` has no daily
 summaries in any mode. A duplicate archive record is rejected before its summary is updated.
 
 The cost is visible in the log. On one Raspberry Pi deployment, five bindings settled at about 3
 main records a second, which is most of a day per few hundred thousand records and days for a
-million. Filling the same archive with `backfill` takes a fraction of that, and copying the file
-takes minutes. That is why the copy is the first choice.
+million. Filling the same archive with `requester --backfill` takes a fraction of that, and copying
+the file takes minutes. That is why the copy is the first choice.
 
 If a replica is left to the driver, `log_success = false` under `[StdArchive]` silences the
 per-record `Added record ...` line. It does not change how long the fill takes.

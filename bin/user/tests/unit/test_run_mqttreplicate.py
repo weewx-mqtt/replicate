@@ -60,13 +60,19 @@ class TestRunMQTTReplicate(unittest.TestCase):
 
     def test_requester_help(self):
         result = self.run_standalone('requester', '--help')
-        self.assertIn('Run MQTTReplicate as a requester in standalone mode.', result.stdout)
+        self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
+        self.assertIn('Use --fix to fill the gaps', result.stdout)
+        self.assertIn('--backfill to complete each archive', result.stdout)
         self.assertNotIn('ToDo', result.stdout)
 
-    def test_requester_help_lists_the_catchup_options(self):
+    def test_requester_help_lists_the_options(self):
         result = self.run_standalone('requester', '--help')
-        for option in ('--end-timestamp', '--limit', '--chunk', '--metadata-timestamps'):
+        for option in ('--fix', '--backfill', '--binding', '--interval', '--tolerance',
+                       '--max-gaps', '--start', '--dry-run', '--end-timestamp', '--limit',
+                       '--chunk', '--metadata-timestamps'):
             self.assertIn(option, result.stdout)
+        self.assertNotIn('--archive-delay', result.stdout)
+        self.assertNotIn('--holes', result.stdout)
 
     def test_responder_help(self):
         result = self.run_standalone('responder', '--help')
@@ -91,11 +97,46 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertIn('[[Requester]]', contents)
 
     def test_build_parser_parses_each_subcommand(self):
-        for command in ('requester', 'responder', 'holes', 'fix', 'backfill', 'configure'):
+        for command in ('requester', 'responder', 'configure'):
             options = user.run_mqttreplicate.build_parser().parse_args([command])
 
             self.assertEqual(options.command, command)
             self.assertEqual(options.install_type, 'package')
+
+    def test_build_parser_parses_the_requester_modes(self):
+        parser = user.run_mqttreplicate.build_parser()
+
+        fix = parser.parse_args(['requester', '--fix', '--dry-run'])
+        backfill = parser.parse_args(['requester', '--backfill', '--end-timestamp', '1700000000'])
+        scan = parser.parse_args(['requester'])
+
+        self.assertTrue(fix.fix)
+        self.assertFalse(fix.backfill)
+        self.assertFalse(scan.fix)
+        self.assertTrue(backfill.backfill)
+        self.assertEqual(backfill.end_timestamp, 1700000000)
+        self.assertFalse(scan.fix or scan.backfill)
+        for name in ('interval', 'tolerance', 'max_gaps', 'start', 'end_timestamp',
+                     'limit', 'chunk'):
+            self.assertIsNone(getattr(scan, name))
+        self.assertFalse(scan.dry_run)
+        self.assertFalse(scan.metadata_timestamps)
+
+    def test_build_parser_rejects_both_requester_modes(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                user.run_mqttreplicate.build_parser().parse_args(
+                    ['requester', '--fix', '--backfill'])
+
+        self.assertEqual(error.exception.code, 2)
+
+    def test_build_parser_rejects_the_removed_commands(self):
+        for command in ('holes', 'fix', 'backfill'):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    user.run_mqttreplicate.build_parser().parse_args([command])
+
+            self.assertEqual(error.exception.code, 2)
 
     def test_build_parser_parses_the_common_options(self):
         options = user.run_mqttreplicate.build_parser().parse_args(
@@ -119,18 +160,19 @@ class TestRunMQTTReplicate(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn('usage:', stdout.getvalue())
 
-    def test_holes_is_dispatched_without_an_engine(self):
+    def test_requester_scans_without_an_engine(self):
         with mock.patch.object(user.run_mqttreplicate, 'process_locations',
                                return_value={'config_file': 'weewx.conf'}), \
              mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}), \
              mock.patch.object(user.run_mqttreplicate, 'run_holes', return_value=1) as run_holes, \
              mock.patch('weewx.engine.DummyEngine') as dummy_engine:
-            status = user.run_mqttreplicate.main(['holes', '--config-file', 'weewx.conf'])
+            status = user.run_mqttreplicate.main(['requester', '--config-file', 'weewx.conf'])
 
         self.assertEqual(status, 1)
         dummy_engine.assert_not_called()
         options = run_holes.call_args[0][0]
-        self.assertEqual(options.command, 'holes')
+        self.assertEqual(options.command, 'requester')
+        self.assertFalse(options.fix or options.backfill)
         self.assertEqual(options.config_file, 'weewx.conf')
 
     def test_fix_is_dispatched_with_an_engine(self):
@@ -140,23 +182,78 @@ class TestRunMQTTReplicate(unittest.TestCase):
              mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}) as setup_config, \
              mock.patch.object(user.run_mqttreplicate, 'run_fix', return_value=2) as run_fix, \
              mock.patch('weewx.engine.DummyEngine', return_value=engine):
-            status = user.run_mqttreplicate.main(['fix', '--debug', 'off'])
+            status = user.run_mqttreplicate.main(
+                ['requester', '--fix', '--debug', 'off'])
 
         self.assertEqual(status, 2)
         setup_config.assert_called_once_with('weewx.conf', 'off')
         self.assertEqual(run_fix.call_args[0][2], engine)
 
-    def test_requester_is_dispatched(self):
+    def test_backfill_is_dispatched_with_an_engine(self):
         engine = mock.Mock()
         with mock.patch.object(user.run_mqttreplicate, 'process_locations',
                                return_value={'config_file': 'weewx.conf'}), \
              mock.patch.object(user.run_mqttreplicate, 'setup_config', return_value={}), \
-             mock.patch.object(user.run_mqttreplicate, 'run_requester') as run_requester, \
+             mock.patch.object(user.run_mqttreplicate, 'run_backfill', return_value=1) as run_backfill, \
              mock.patch('weewx.engine.DummyEngine', return_value=engine):
-            status = user.run_mqttreplicate.main(['requester'])
+            status = user.run_mqttreplicate.main(
+                ['requester', '--backfill', '--end-timestamp', '1700000000'])
 
-        self.assertEqual(status, 0)
-        self.assertEqual(run_requester.call_args[0][2], engine)
+        self.assertEqual(status, 1)
+        options = run_backfill.call_args[0][0]
+        self.assertEqual(options.end_timestamp, 1700000000)
+        self.assertEqual(run_backfill.call_args[0][2], engine)
+
+    def test_requester_options_are_accepted_in_their_modes(self):
+        parser = user.run_mqttreplicate.build_parser()
+        for argv in (
+                ['requester', '--binding', 'weather/wx_binding', '--interval', '300',
+                 '--tolerance', '0', '--max-gaps', '5', '--start', '2024-01-02'],
+                ['requester', '--fix', '--dry-run', '--interval', '300', '--tolerance', '0',
+                 '--max-gaps', '5', '--start', '2024-01-02'],
+                ['requester', '--backfill', '--dry-run', '--binding', 'weather/wx_binding',
+                 '--end-timestamp', '1700000000', '--limit', '5', '--chunk', '2',
+                 '--metadata-timestamps']):
+            options = parser.parse_args(argv)
+
+            user.run_mqttreplicate.check_requester_options(parser, options)
+
+    def test_default_scan_rejects_update_options(self):
+        for argv in (
+                ['requester', '--dry-run'],
+                ['requester', '--end-timestamp', '1700000000'],
+                ['requester', '--limit', '5'],
+                ['requester', '--chunk', '5'],
+                ['requester', '--metadata-timestamps']):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    user.run_mqttreplicate.main(argv)
+
+            self.assertEqual(error.exception.code, 2)
+
+    def test_fix_rejects_backfill_options(self):
+        for argv in (
+                ['requester', '--fix', '--end-timestamp', '1700000000'],
+                ['requester', '--fix', '--limit', '5'],
+                ['requester', '--fix', '--chunk', '5'],
+                ['requester', '--fix', '--metadata-timestamps']):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    user.run_mqttreplicate.main(argv)
+
+            self.assertEqual(error.exception.code, 2)
+
+    def test_backfill_rejects_scan_options(self):
+        for argv in (
+                ['requester', '--backfill', '--interval', '300'],
+                ['requester', '--backfill', '--tolerance', '0'],
+                ['requester', '--backfill', '--max-gaps', '5'],
+                ['requester', '--backfill', '--start', '2024-01-02']):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    user.run_mqttreplicate.main(argv)
+
+            self.assertEqual(error.exception.code, 2)
 
     def test_responder_is_dispatched(self):
         engine = mock.Mock()
@@ -696,25 +793,14 @@ class TestRunMQTTReplicate(unittest.TestCase):
 
         self.assertEqual(remaining, {'weather/wx_binding': 2})
 
-    def test_fix_help(self):
-        result = self.run_standalone('fix', '--help')
-        self.assertIn('Fill the gaps in the replicated databases.', result.stdout)
-        for option in ('--binding', '--interval', '--tolerance', '--max-gaps',
-                       '--start', '--dry-run'):
-            self.assertIn(option, result.stdout)
+    def test_the_requester_options_default_tolerance_and_max_gaps(self):
+        parser = user.run_mqttreplicate.build_parser()
+        options = parser.parse_args(['requester'])
 
-    def test_holes_help(self):
-        result = self.run_standalone('holes', '--help')
-        self.assertIn('Scan the replicated databases for archive gaps.', result.stdout)
-        for option in ('--binding', '--interval', '--tolerance', '--max-gaps', '--start'):
-            self.assertIn(option, result.stdout)
+        user.run_mqttreplicate.check_requester_options(parser, options)
 
-    def test_backfill_help(self):
-        result = self.run_standalone('backfill', '--help')
-        self.assertIn('Complete the replicated databases from their newest record.', result.stdout)
-        for option in ('--binding', '--end-timestamp', '--limit', '--chunk',
-                       '--metadata-timestamps', '--dry-run'):
-            self.assertIn(option, result.stdout)
+        self.assertEqual(options.tolerance, 0)
+        self.assertEqual(options.max_gaps, 10)
 
 if __name__ == '__main__':
     helpers.run_tests()

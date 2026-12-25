@@ -47,15 +47,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   logging and in-flight draining from `user.mqttcommon` (API 1.3).
 - The command line lives in `run_mqttreplicate.py`: `configure` replaces `mqttreplicate.py
   configure`, and `responder` runs until interrupted and shuts down cleanly, replacing
-  `mqttreplicate.py respond`. `mqttreplicate.py` is now only the WeeWX driver and service; its
-  `request` command is removed.
+  `mqttreplicate.py respond`. `requester` scans for archive gaps by default, with `--fix` and
+  `--backfill` for updates; the old standalone requester run and its `--archive-delay` option are
+  removed. `mqttreplicate.py` is now only the WeeWX driver and service; its `request` command is
+  removed.
 
 ### Added
 
-- `run_mqttreplicate.py holes` scans replicas for archive gaps; `fix` fills the gaps; `backfill`
-  completes an archive from its newest record and creates a missing database. `fix` and `backfill`
-  write records 200 per transaction and report progress with percentage and time left (and the
-  binding's position among the bindings being processed).
+- `run_mqttreplicate.py requester` scans replicas for archive gaps; `requester --fix` fills the
+  gaps; `requester --backfill` completes an archive from its newest record and creates a missing
+  database. `--fix` and `--backfill` write records 200 per transaction and report progress with
+  percentage and time left (and the binding's position among the bindings being processed).
 - `run_mqttreplicate.py configure` provides `--validate`, `--create-example` and `--print-configspec`
   for the whole `[MQTTReplicate]` stanza.
 - TLS support with a `[[[tls]]]` subsection (`enable`, `ca_certs`, `certfile`, `certs_required`,

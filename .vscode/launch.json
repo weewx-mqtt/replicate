@@ -27,7 +27,7 @@
             "console": "integratedTerminal"
         },
         {
-            "name": "requester",
+            "name": "requester scan",
             "type": "debugpy",
             "request": "launch",
             "program": "bin/user/run_mqttreplicate.py",
@@ -39,15 +39,30 @@
             ],
             "console": "integratedTerminal"
         },
+        {
+            "name": "fix",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "bin/user/run_mqttreplicate.py",
+            "args": [
+                "requester",
+                "--fix",
+                "--config-file", "tmp/mqttreplicate.requester.conf",
+                "--install-type", "git",
+                //"--debug", "off",
+            ],
+            "console": "integratedTerminal"
+        },
     {
-        //richbell@weather-dev:~/weewx-data $ PYTHONPATH="bin:../weewx/src" python3 bin/user/run_mqttreplicate.py backfill --install-type git --config-file ~/weewx-data/weewx.conf
+        //richbell@weather-dev:~/weewx-data $ PYTHONPATH="bin:../weewx/src" python3 bin/user/run_mqttreplicate.py requester --backfill --install-type git --config-file ~/weewx-data/weewx.conf
 
             "name": "backfill",
             "type": "debugpy",
             "request": "launch",
             "program": "bin/user/run_mqttreplicate.py",
             "args": [
-                "backfill",
+                "requester",
+                "--backfill",
                 "--config-file", "~/weewx-data/weewx.conf",
                 "--install-type", "git",
                 //"--debug", "off",

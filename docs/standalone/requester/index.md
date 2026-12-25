@@ -4,9 +4,23 @@ parent: Running 'Standalone'
 nav_order: 1
 ---
 
+## Running the requester
+
+`requester` scans the replicated archives for gaps by default. Add a mode option to request
+records from the responder:
+
+- `requester` scans each replicated archive; it is read-only and safe while `weewxd` runs.
+- `requester --fix` fills the gaps that the scan reports.
+- `requester --backfill` completes each archive from its newest record.
+
+All three modes take the common connection options (`--install-type`, `--weewx-root`,
+`--user-root`, `--bin-root`, `--config-file` and `--debug`).
+`--binding` limits any mode to one `instance/binding`, for example `weather/wx_binding`; the
+default processes every binding in `[[Requester]]`.
+
 ## Catchup options
 
-These command line options apply to the 'catchup' and override the same option in
+These command line options apply to `--backfill` and override the same option in
 `[[Requester]]`. An option that is not given leaves the value from the configuration file in
 place.
 
@@ -32,21 +46,15 @@ Use it with `--chunk`, so each message stays small.
 
 ## Scanning for gaps
 
-`holes` reports the gaps in each replicated archive.
+`requester` reports the gaps in each replicated archive.
 It is read-only: it opens the databases, reads the archive timestamps in order and prints what is
 missing.
 
 ```shell
-python3 run_mqttreplicate.py holes --install-type git --config-file ~/weewx-data/weewx.conf
+python3 run_mqttreplicate.py requester --install-type git --config-file ~/weewx-data/weewx.conf
 ```
 
-The same connection options as the other commands apply (`--install-type`, `--weewx-root`,
-`--user-root`, `--bin-root`, `--config-file` and `--debug`).
-
-### --binding
-
-Only scan `instance/binding`, for example `weather/wx_binding`.
-The default scans every binding in `[[Requester]]`.
+The scan options also apply to `--fix`.
 
 ### --interval
 
@@ -80,15 +88,16 @@ schemas such as `user.cmon` cannot be imported.
 
 ## Repairing gaps
 
-`fix` fills the gaps that `holes` reports, using the responder as the source.
-Stop WeeWX first: the command writes to the replicated databases, and two writers on one SQLite
-database are not supported.
+`requester --fix` fills the gaps that the default scan reports, using the responder as the source.
+Stop WeeWX first: it writes to the replicated databases, and two writers on one SQLite database are
+not supported.
 
 ```shell
-python3 run_mqttreplicate.py fix --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
+python3 run_mqttreplicate.py requester --fix --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
 ```
 
-It takes the same options as `holes`. The plan is always printed; `--dry-run` stops after it.
+It takes the scan options above and `--binding`. The plan is always printed; `--dry-run` stops
+after it.
 
 Each gap becomes one request, from the record before the hole to the last missing record.
 The start is the record before the hole because the responder's batch query excludes its start; the
@@ -124,25 +133,25 @@ An older responder ignores the range and sends everything after the start.
 
 ## Completing an archive
 
-`backfill` fills each replicated archive from its newest record to the responder's newest.
-Stop WeeWX first, as for `fix`.
+`requester --backfill` fills each replicated archive from its newest record to the responder's
+newest.
+Stop WeeWX first, as for `--fix`.
 
 ```shell
-python3 run_mqttreplicate.py backfill --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
+python3 run_mqttreplicate.py requester --backfill --install-type git --config-file ~/weewx-data/weewx.conf --dry-run
 ```
 
-This is the command for a replica with no records at all, or whose newest records are far behind
-the primary: `fix` only fills the holes *between* records, so it cannot seed a new database and
-finds nothing to do when only the tail is missing.
+This is the mode for a replica with no records at all, or whose newest records are far behind the
+primary: `--fix` only fills the holes *between* records, so it cannot seed a new database and finds
+nothing to do when only the tail is missing.
 
-It takes the same options as `fix` without `--interval`, `--tolerance` and `--max-gaps`, plus the
-catchup options above. `--binding` selects one `instance/binding`, `--end-timestamp` stops short of
-the responder's newest, and `--limit` bounds each response.
+It takes the catchup options above, `--binding` and `--dry-run`.
+`--end-timestamp` stops short of the responder's newest, and `--limit` bounds each response.
 
 Every configured binding is opened, and a database that does not exist yet is created with the
 schema its database section describes, exactly as WeeWX does at startup.
-That makes `backfill` the first thing to run on a new replica host, before WeeWX has ever started
-there.
+That makes `requester --backfill` the first thing to run on a new replica host, before WeeWX has
+ever started there.
 
 The plan is printed before anything is requested; `--dry-run` stops after it.
 
@@ -177,7 +186,7 @@ The exit status is 0 when every catchup reported that its archive is complete, a
 not: its binding went `startup_max_tries * startup_wait_before_retry` seconds without a record.
 Run the command again to continue; it resumes from the newest record, so nothing is written twice.
 
-Follow it with `holes` to see what is left. Interior gaps that the primary also has no record for
-stay reported, as they are for `fix`.
+Follow it with `requester` to see what is left. Interior gaps that the primary also has no record
+for stay reported, as they are for `--fix`.
 The whole procedure for a replica that has no records at all is in
 [Creating a Replica](../../creating-a-replica/).

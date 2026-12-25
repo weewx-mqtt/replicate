@@ -20,8 +20,8 @@ WeeWX extension **MQTTReplicate**: replicates WeeWX archive data over MQTT v5 re
   Responder service, the paho wrapper, the responder threads, and queued logging (see Architecture).
 - `bin/user/tests/unit/` — the only test suite; there are no func/integ/e2e directories.
 - `bin/user/run_mqttreplicate.py` — standalone runner and the only command line entry point:
-  `requester`, `responder`, `configure`, and the repair commands `holes`, `fix` and `backfill`;
-  used from `tmp/` scripts.
+  `requester` (scans for archive gaps by default; `--fix` fills them, `--backfill` completes an
+  archive), `responder` and `configure`; used from `tmp/` scripts.
 - `docs/` — Jekyll site; the project README is `docs/readme.md`, not a root `README.md`
   (docs-first). `docs/_site` is generated — don't hand-edit it.
 - `tmp/` — local, gitignored configs and scripts; not part of the shipped extension.
@@ -173,12 +173,13 @@ source .devenv
 
 ## Running standalone / debugging
 
-- `python3 bin/user/run_mqttreplicate.py requester|responder --install-type git
-  --config-file tmp/mqttreplicate.requester.conf` (see `tmp/*.sh`).
+- `python3 bin/user/run_mqttreplicate.py requester [--fix|--backfill]|responder --install-type git
+  --config-file tmp/mqttreplicate.requester.conf` (see `tmp/*.sh`). Bare `requester` scans for
+  archive gaps; `--fix` and `--backfill` write.
 - `python3 bin/user/run_mqttreplicate.py configure --install-type git --conf
   tmp/mqttreplicate.requester.conf --validate`.
 - `mqttreplicate.py` has no `__main__` CLI; all subcommands live in `run_mqttreplicate.py`.
-- `.vscode/launch.json` has ready-made debug configs (requester, responder, run one
+- `.vscode/launch.json` has ready-made debug configs (the requester modes, responder, run one
   test, `weectl extension install` via `../weewx/src/weectl.py`).
 - To verify `install.py` changes without touching an install:
   `PYTHONPATH=bin:../weewx/src python3 ../weewx/src/weectl.py extension install . --dry-run --yes`.

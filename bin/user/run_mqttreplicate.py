@@ -53,6 +53,26 @@ PROGRESS_RECORDS = 1000
 # repair, and 200 is the chunk that WeeWX's addRecord commits internally anyway.
 STORE_BATCH = 200
 
+# The requester modes that use each option; 'scan' is the default, and 'fix'/'backfill' are the
+# option flags. check_requester_options() rejects the rest.
+REQUESTER_OPTION_MODES = {
+    'interval': ('scan', 'fix'),
+    'tolerance': ('scan', 'fix'),
+    'max_gaps': ('scan', 'fix'),
+    'start': ('scan', 'fix'),
+    'dry_run': ('fix', 'backfill'),
+    'end_timestamp': ('backfill',),
+    'limit': ('backfill',),
+    'chunk': ('backfill',),
+    'metadata_timestamps': ('backfill',),
+}
+
+REQUESTER_MODE_NAMES = {
+    'scan': 'the default scan',
+    'fix': '--fix',
+    'backfill': '--backfill',
+}
+
 
 def binding_names(requester_section, only=None):
     """ Yield (instance, binding, secondary data binding) from the requester configuration.
@@ -477,93 +497,72 @@ def common_options(parser, config_file=True):
 def requester_options(parser):
     ''' Setup parser when running as the requester. '''
     subparser = parser.add_parser('requester',
-                                  description='Run MQTTReplicate as a requester in standalone mode.',
+                                  description='''
+Scan the replicated databases for archive gaps.
+Use --fix to fill the gaps, or --backfill to complete each archive from its newest record.
+''',
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
 
     common_options(subparser)
 
-    subparser.add_argument('--archive-delay', type=int, default=30,
-                           help='The simulated archive delay in seconds.')
+    modes = subparser.add_mutually_exclusive_group()
+    modes.add_argument('--fix', action='store_true',
+                       help='Fill the gaps in the replicated databases.')
+    modes.add_argument('--backfill', action='store_true',
+                       help='Complete the replicated databases from their newest record.')
 
-    subparser.add_argument('--end-timestamp', type=int,
-                           help='Only request records up to this epoch timestamp.')
-    subparser.add_argument('--limit', type=int,
-                           help='The maximum number of records to request.')
-    subparser.add_argument('--chunk', type=int,
-                           help='Ask for a progress message every N records.')
-    subparser.add_argument('--metadata-timestamps', action='store_true',
-                           help='Ask for every record timestamp in the progress messages.')
-
-    return subparser
-
-def fix_options(parser):
-    ''' Setup parser when filling the gaps in the replicated databases. '''
-    subparser = parser.add_parser('fix',
-                                  description='Fill the gaps in the replicated databases.',
-                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-
-    common_options(subparser)
-
+    # --binding applies to every mode, including --backfill.
     subparser.add_argument('--binding',
-                           help="Only fix this instance/binding, for example weather/wx_binding.")
-    subparser.add_argument('--interval', type=int,
-                           help='The archive interval in seconds. Defaults to archive_interval.')
-    subparser.add_argument('--tolerance', type=int, default=0,
-                           help='Seconds an interval may be stretched without being a gap.')
-    subparser.add_argument('--max-gaps', type=int, default=10,
-                           help='The number of gaps to report for each binding.')
-    subparser.add_argument('--start', type=parse_start,
-                           help='Only consider gaps at or after this local date/time '
-                                '(YYYY-MM-DD [HH:MM[:SS]]).')
-    subparser.add_argument('--dry-run', action='store_true',
-                           help='Report the requests without making them.')
+                           help="Only process this instance/binding, for example weather/wx_binding.")
+
+    scan = subparser.add_argument_group('Scan and repair options',
+                                        'Apply to the default scan and --fix.')
+    scan.add_argument('--interval', type=int,
+                      help='The archive interval in seconds. Defaults to archive_interval.')
+    scan.add_argument('--tolerance', type=int,
+                      help='Seconds an interval may be stretched without being a gap. Defaults to 0.')
+    scan.add_argument('--max-gaps', type=int,
+                      help='The number of gaps to report for each binding. Defaults to 10.')
+    scan.add_argument('--start', type=parse_start,
+                      help='Only consider gaps at or after this local date/time '
+                           '(YYYY-MM-DD [HH:MM[:SS]]).')
+
+    update = subparser.add_argument_group('Update options',
+                                          'Apply to --fix and --backfill.')
+    update.add_argument('--dry-run', action='store_true',
+                        help='Report the requests without making them.')
+
+    backfill = subparser.add_argument_group('Backfill options', 'Apply to --backfill.')
+    backfill.add_argument('--end-timestamp', type=int,
+                          help='Only request records up to this epoch timestamp.')
+    backfill.add_argument('--limit', type=int,
+                          help='The maximum number of records to request at a time.')
+    backfill.add_argument('--chunk', type=int,
+                          help='Ask for a progress message every N records.')
+    backfill.add_argument('--metadata-timestamps', action='store_true',
+                          help='Ask for every record timestamp in the progress messages.')
 
     return subparser
 
-def backfill_options(parser):
-    ''' Setup parser when completing the replicated databases. '''
-    subparser = parser.add_parser('backfill',
-                                  description='Complete the replicated databases from their newest record.',
-                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-
-    common_options(subparser)
-
-    subparser.add_argument('--binding',
-                           help="Only backfill this instance/binding, for example weather/wx_binding.")
-    subparser.add_argument('--end-timestamp', type=int,
-                           help='Only request records up to this epoch timestamp.')
-    subparser.add_argument('--limit', type=int,
-                           help='The maximum number of records to request at a time.')
-    subparser.add_argument('--chunk', type=int,
-                           help='Ask for a progress message every N records.')
-    subparser.add_argument('--metadata-timestamps', action='store_true',
-                           help='Ask for every record timestamp in the progress messages.')
-    subparser.add_argument('--dry-run', action='store_true',
-                           help='Report the ranges without requesting them.')
-
-    return subparser
-
-def holes_options(parser):
-    ''' Setup parser when scanning the replicated databases for gaps. '''
-    subparser = parser.add_parser('holes',
-                                  description='Scan the replicated databases for archive gaps.',
-                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-
-    common_options(subparser)
-
-    subparser.add_argument('--binding',
-                           help="Only scan this instance/binding, for example weather/wx_binding.")
-    subparser.add_argument('--interval', type=int,
-                           help='The archive interval in seconds. Defaults to archive_interval.')
-    subparser.add_argument('--tolerance', type=int, default=0,
-                           help='Seconds an interval may be stretched without being a gap.')
-    subparser.add_argument('--max-gaps', type=int, default=10,
-                           help='The number of gaps to report for each binding.')
-    subparser.add_argument('--start', type=parse_start,
-                           help='Only consider gaps at or after this local date/time '
-                                '(YYYY-MM-DD [HH:MM[:SS]]).')
-
-    return subparser
+def check_requester_options(arg_parser, options):
+    ''' Reject requester options that the selected mode does not use. '''
+    mode = 'fix' if options.fix else 'backfill' if options.backfill else 'scan'
+    supplied = {
+        'interval': options.interval is not None,
+        'tolerance': options.tolerance is not None,
+        'max_gaps': options.max_gaps is not None,
+        'start': options.start is not None,
+        'dry_run': options.dry_run,
+        'end_timestamp': options.end_timestamp is not None,
+        'limit': options.limit is not None,
+        'chunk': options.chunk is not None,
+        'metadata_timestamps': options.metadata_timestamps,
+    }
+    for option, given in supplied.items():
+        if given and mode not in REQUESTER_OPTION_MODES[option]:
+            arg_parser.error(f"--{option.replace('_', '-')} is not used by {REQUESTER_MODE_NAMES[mode]}.")
+    options.tolerance = 0 if options.tolerance is None else options.tolerance
+    options.max_gaps = 10 if options.max_gaps is None else options.max_gaps
 
 def responder_options(parser):
     ''' Setup parser when running as the responder. '''
@@ -641,58 +640,6 @@ def setup_config(config_file, debug):
     config_dict['Engine']['Services'] = {}
 
     return config_dict
-
-def calculate_sleep(archive_interval, archive_delay):
-    ''' Calculate the amount of time to sleep until the start of the next interval. '''
-    current_time = int(time.time() + 0.5)
-    end_period_ts = (int(current_time / archive_interval) + 1) * archive_interval
-    end_delay_ts = end_period_ts + archive_delay
-    return end_delay_ts - current_time
-
-def run_requester(options, config_dict, engine):  # pylint: disable=too-many-locals
-    ''' Run as a requester in 'standalone mode'. '''
-    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
-    import weeutil
-    import mqttreplicate
-    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
-
-    archive_delay = options.archive_delay
-    stn_dict = config_dict['MQTTReplicate']['Requester']
-    stn_dict.update(catchup_options(options))
-    archive_interval = weeutil.weeutil.to_int(stn_dict.get('archive_interval', 300))
-
-    mqtt_requester = mqttreplicate.MQTTRequester(config_dict, engine)
-
-    print("Calling genStartupRecords.")
-    record_count = 0
-    prev_datetime = 0
-    start_time = time.time()
-    for record in mqtt_requester.genStartupRecords(None):
-        record_count += 1
-        time_delta = record['dateTime'] - prev_datetime
-        if time_delta != 300:
-            print(f"Unexpected time delta: {time_delta}, record={record_count}, "
-                  f"dateTime={weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
-        prev_datetime = record['dateTime']
-        if record_count % 1000 == 0:
-            print(f"Record {record_count}: "
-                  f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
-
-    run_time = time.time() - start_time
-    print(f"Total record count: {record_count} in {run_time} seconds ({run_time/60} minutes).")
-
-    sleep_amount = calculate_sleep(archive_interval, archive_delay)
-    print(f"Sleeping {int(sleep_amount)} seconds.")
-    time.sleep(sleep_amount)
-
-    print("Calling genArchiveRecords.")
-    record_count = 0
-    for record in mqtt_requester.genArchiveRecords(None):
-        record_count += 1
-        print(f"Record {record_count}: "
-              f"{weeutil.weeutil.timestamp_to_string(record['dateTime'])}.")
-
-    mqtt_requester.closePort()
 
 def run_fix(options, config_dict, engine):
     ''' Fill the gaps in the replicated archives. Returns the exit status. '''
@@ -792,6 +739,18 @@ def run_holes(options, config_dict):
         return 2
     return 1 if found else 0
 
+def run_requester_mode(options, config_dict):
+    ''' Run the requester mode selected by the options. Returns the exit status. '''
+    if not (options.fix or options.backfill):
+        return run_holes(options, config_dict)
+    # Need to setup python path before importing - pylint: disable=import-outside-toplevel
+    import weewx.engine
+    # Need to setup python path before importing - pylint: enable=import-outside-toplevel
+    engine = weewx.engine.DummyEngine(config_dict)
+    if options.fix:
+        return run_fix(options, config_dict, engine)
+    return run_backfill(options, config_dict, engine)
+
 def run_responder(config_dict, engine):
     ''' Run as a responder in 'standalone mode' until interrupted. '''
     config_dict['MQTTReplicate']['Responder']['enable'] = True
@@ -831,9 +790,6 @@ def build_parser():
     subparsers = arg_parser.add_subparsers(dest='command')
     _ = requester_options(subparsers)
     _ = responder_options(subparsers)
-    _ = holes_options(subparsers)
-    _ = fix_options(subparsers)
-    _ = backfill_options(subparsers)
     _ = configure_options(subparsers)
     return arg_parser
 
@@ -849,6 +805,8 @@ def main(argv=None):
     if options.command is None:
         arg_parser.print_help()
         return 0
+    if options.command == 'requester':
+        check_requester_options(arg_parser, options)
 
     if locations is None:
         locations = process_locations(options)
@@ -861,19 +819,11 @@ def main(argv=None):
 
     config_dict = setup_config(locations['config_file'], options.debug)
 
-    # A scan needs no engine.
-    if options.command == 'holes':
-        return run_holes(options, config_dict)
-
-    engine = weewx.engine.DummyEngine(config_dict)
-
-    if options.command == 'fix':
-        return run_fix(options, config_dict, engine)
-    if options.command == 'backfill':
-        return run_backfill(options, config_dict, engine)
     if options.command == 'requester':
-        run_requester(options, config_dict, engine)
-    elif options.command == 'responder':
+        return run_requester_mode(options, config_dict)
+
+    if options.command == 'responder':
+        engine = weewx.engine.DummyEngine(config_dict)
         run_responder(config_dict, engine)
     return 0
 
