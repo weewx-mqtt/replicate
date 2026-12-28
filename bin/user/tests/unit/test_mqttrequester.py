@@ -294,6 +294,19 @@ class TestMQTTRequester(unittest.TestCase):
             self.assertNotIn('mqtt-user', logged)
             self.assertNotIn('mqtt-secret', logged)
 
+    def test_sanitized_configuration_log_excludes_credentials(self):
+        config, _, _ = create_requester_config(
+            requester_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
+        logger = mock.Mock()
+
+        user.mqttreplicate.parse_requester_config(config, logger)
+
+        logger.debug.assert_called_once_with(None, mock.ANY)
+        logged = logger.debug.call_args[0][1]
+        self.assertIn('Sanitized configuration', logged)
+        self.assertNotIn('mqtt-user', logged)
+        self.assertNotIn('mqtt-secret', logged)
+
     def test_blank_credentials_are_unset(self):
         mock_engine = mock.Mock()
         config, _, _ = create_requester_config(

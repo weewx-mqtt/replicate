@@ -133,6 +133,19 @@ class TestMQTTResponder(unittest.TestCase):
             self.assertIsNone(SUT.config.username)
             self.assertIsNone(SUT.config.password)
 
+    def test_sanitized_configuration_log_excludes_credentials(self):
+        config, _, _ = create_responder_service_config(
+            section_overrides={'username': 'mqtt-user', 'password': 'mqtt-secret'})
+        logger = mock.Mock()
+
+        user.mqttreplicate.parse_responder_config(config, logger)
+
+        logger.debug.assert_called_once_with(None, mock.ANY)
+        logged = logger.debug.call_args[0][1]
+        self.assertIn('Sanitized configuration', logged)
+        self.assertNotIn('mqtt-user', logged)
+        self.assertNotIn('mqtt-secret', logged)
+
     def test_init_with_tls(self):
         mock_engine = mock.Mock()
         tls = {'enable': 'true', 'ca_certs': '/path/ca_certs'}
